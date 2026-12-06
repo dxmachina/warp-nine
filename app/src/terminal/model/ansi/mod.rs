@@ -665,6 +665,12 @@ impl<'a, H: Handler + 'a, W: io::Write> Performer<'a, H, W> {
 
                 let hook = serde_json::from_slice::<DProtoHook>(&decoded_data);
                 if let Ok(hook) = &hook {
+                    if warpui::latency::enabled() {
+                        warpui::latency::label(hook.name());
+                        if hook.name() == "Precmd" {
+                            warpui::latency::note(warpui::latency::Note::Precmd);
+                        }
+                    }
                     log::info!("Received {} hook", hook.name());
                 }
                 self.handle_decoded_hook(hook);

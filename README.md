@@ -144,6 +144,41 @@ Launch also no longer runs the login shell to read `PATH`, opens a read-only SQL
 connection per pane that nothing read, enumerates system fonts twice, or compiles 25
 regexes for a command allowlist left over from the agent's settings.
 
+### Measured again, 5 December 2026
+
+With `script/bench` (see [Benchmarking](#benchmarking)), which records a timestamp at
+each stage from the key event to the frame's command buffer. Same machine, again
+sharing it with other work; medians, with the 90th percentile after the slash.
+
+| | |
+|---|---|
+| Keystroke to echo frame in `cat` | 0.8 / 1.4 ms |
+| Keystroke to frame at the prompt (the input editor) | 1.3 / 2.5 ms |
+| Keystroke to first echo, then to the settled redraw, in a program that answers in two parts | 0.7 ms, then 12 ms |
+| Enter to next prompt, own zsh configuration | 14 / 20 ms |
+| New tab to prompt, zsh without rc files | 81 / 130 ms |
+| Launch to prompt, nothing to restore | 0.36 s |
+| Launch to prompt, a saved session of 45 shells | 0.45 to 0.70 s |
+| `cat` of 40 MB | 10 s |
+
+A key typed into a running program costs about 0.2 ms to reach the PTY and about
+0.5 ms to lay out, paint and encode the frame that shows its echo. What is left
+between a key and the screen is the display: frames are presented on the refresh, so
+the first change after a pause is drawn at once and anything that follows within the
+same refresh waits for the next one. That is the 12 ms above, and most of the 14 ms
+after Enter (zsh itself takes 4 of them). Both displays this was measured on run at
+60 Hz.
+
+Launching into a saved session costs about 2 ms for each block restored in the front
+tab before the first frame: 0.32 s to the first frame with 57 blocks there, 0.56 s
+with 149. Bulk output is slow at about 4 MB/s, with the reader getting 1 KB from the
+PTY at a time and the window redrawing about 13 times a second while it runs; the
+main thread is idle for nearly all of it. Neither has been profiled yet.
+
+Writing a log line for every dispatched action (one per keystroke, and nine tenths of
+the log) made no measurable difference to any of these. Those lines are now debug
+detail.
+
 ## What was removed
 
 | | LOC | |
@@ -256,6 +291,31 @@ Four things that have cost time:
 
 `./script/bootstrap` works but installs tooling this fork does not need (Docker,
 gcloud, PowerShell, Sentry CLI).
+
+### Benchmarking
+
+`script/bench` builds and drives a copy of the app that can run beside the installed
+one: its own bundle id, log file and data profile, a window that is never shown and
+cannot take focus, and a guard that ends the run if the system activates it anyway.
+
+```bash
+script/bench build                    # target/bench/WarpNineBench.app, about 8 minutes
+script/bench run cat                  # keystrokes into `cat`, stage by stage
+script/bench run enter --shell user   # Enter to next prompt, with your own zsh
+script/bench run restore              # launch from a copy of the installed app's session
+script/bench run launch --runs 6 \
+    --variant before:bin=target/bench/bin/base --variant after   # alternate two builds
+script/bench visible                  # a visible copy to type into; reports on-glass times
+```
+
+The copy is the `warp-nine-bench` binary, built only with the `bench` cargo feature;
+the timestamps come from `crates/warpui_core/src/latency.rs`, which compiles to
+nothing without `latency_trace`. A scripted run stops at frame submission, because a
+window that is never composited has no presentation time. It is built on the
+integration-test driver, whose `integration_tests` feature changes some behaviour
+(notably one background thread instead of one per core); `bench` puts back what
+affects timing, but check `cfg(feature = "integration_tests")` before trusting a new
+number. Do not compile anything while a run is being timed.
 
 ### Windows
 

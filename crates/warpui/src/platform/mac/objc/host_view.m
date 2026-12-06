@@ -17,6 +17,18 @@ id warp_get_accessibility_contents(WarpHostView *);
 void warp_marked_text_updated(WarpHostView *, NSString *, NSRange);
 void warp_marked_text_cleared(WarpHostView *);
 
+#ifdef WARP_LATENCY_TRACE
+void warp_latency_key_down(double);
+void warp_latency_frame_presented(double, uint64_t);
+
+// Reports when the drawable carrying frame `seq` reaches the display.
+void warp_latency_watch_drawable(id<MTLDrawable> drawable, uint64_t seq) {
+    [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
+      warp_latency_frame_presented(presented.presentedTime, seq);
+    }];
+}
+#endif
+
 @implementation NSPasteboard (Warp)
 
 - (NSArray *)getFilePaths {
@@ -163,6 +175,9 @@ void warp_marked_text_cleared(WarpHostView *);
 }
 
 - (BOOL)keyDownImpl:(NSEvent *)event {
+#ifdef WARP_LATENCY_TRACE
+    warp_latency_key_down(event.timestamp);
+#endif
     BOOL wasComposing = [self hasMarkedText];
     [textToInsert setString:@""];
     imeTouchedMarkedTextDuringInterpret = NO;

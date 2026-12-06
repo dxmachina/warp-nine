@@ -6,6 +6,7 @@
 
 #import "alert.h"
 #import "app.h"
+#import "bench.h"
 #import "fullscreen_queue.h"
 #import "host_view.h"
 #import "window_blur.h"
@@ -27,6 +28,40 @@ static const NSSize TEST_MIN_WINDOW_SIZE = {124.0, 34.0};
 // A back-to-front ordered array of windows, identified by their `windowNumber`
 // property.
 NSMutableArray<NSNumber *> *windowOrderForTests;
+
+#ifdef WARP_BENCH
+BOOL warpBenchHidden = NO;
+static NSSize warpBenchWindowSize;
+
+// Called before the application object exists.
+void warp_set_bench_hidden(int hidden, double width, double height) {
+    warpBenchHidden = hidden ? YES : NO;
+    warpBenchWindowSize = NSMakeSize(width, height);
+}
+
+void warp_bench_order_in(NSWindow *window) {
+    [window setAlphaValue:0.0];
+    [window setIgnoresMouseEvents:YES];
+    [window setHasShadow:NO];
+    window.collectionBehavior =
+        NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+    if (warpBenchWindowSize.width > 0 && warpBenchWindowSize.height > 0) {
+        NSRect screen = [[NSScreen mainScreen] frame];
+        [window setFrame:NSMakeRect(NSMinX(screen), NSMinY(screen), warpBenchWindowSize.width,
+                                    warpBenchWindowSize.height)
+                 display:NO];
+    }
+    // Behind every other window, and neither key nor main.
+    [window orderWindow:NSWindowBelow relativeTo:0];
+    // Nothing is ever key, so keep our own record of which window is in front, as the
+    // windowless test mode does.
+    if (windowOrderForTests == NULL) {
+        windowOrderForTests = [[NSMutableArray alloc] init];
+    }
+    [windowOrderForTests removeObject:@(window.windowNumber)];
+    [windowOrderForTests addObject:@(window.windowNumber)];
+}
+#endif
 dispatch_once_t windowOrderOnce;
 
 FullscreenWindowManager *fullscreenManager;
@@ -397,11 +432,11 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
 }
 
 - (BOOL)canBecomeMainWindow {
-    return YES;
+    return !WARP_BENCH_HIDDEN;
 }
 
 - (BOOL)canBecomeKeyWindow {
-    return YES;
+    return !WARP_BENCH_HIDDEN;
 }
 
 - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
@@ -567,6 +602,10 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
         // stack.
         [self orderOut:sender];
         [windowOrderForTests addObject:@(self.windowNumber)];
+#ifdef WARP_BENCH
+    } else if (WARP_BENCH_HIDDEN) {
+        warp_bench_order_in(self);
+#endif
     } else {
         [super makeKeyAndOrderFront:sender];
     }
@@ -579,7 +618,7 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
 }
 
 - (void)orderOut:(id)sender {
-    if ([self testMode]) {
+    if ([self testMode] || WARP_BENCH_HIDDEN) {
         [windowOrderForTests removeObject:@(self.windowNumber)];
     }
 
@@ -676,11 +715,11 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
 }
 
 - (BOOL)canBecomeMainWindow {
-    return YES;
+    return !WARP_BENCH_HIDDEN;
 }
 
 - (BOOL)canBecomeKeyWindow {
-    return YES;
+    return !WARP_BENCH_HIDDEN;
 }
 
 - (BOOL)isExcludedFromWindowsMenu {
@@ -720,13 +759,17 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
         // stack.
         [self orderOut:sender];
         [windowOrderForTests addObject:@(self.windowNumber)];
+#ifdef WARP_BENCH
+    } else if (WARP_BENCH_HIDDEN) {
+        warp_bench_order_in(self);
+#endif
     } else {
         [super makeKeyAndOrderFront:sender];
     }
 }
 
 - (void)orderOut:(id)sender {
-    if ([self testMode]) {
+    if ([self testMode] || WARP_BENCH_HIDDEN) {
         [windowOrderForTests removeObject:@(self.windowNumber)];
     }
 
@@ -746,7 +789,9 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
          NSWindowCollectionBehaviorFullScreenAuxiliary);
 
     [self setMovable:NO];
-    [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
+    if (!WARP_BENCH_HIDDEN) {
+        [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
+    }
     [self makeKeyAndOrderFront:nil];
 }
 
@@ -1043,12 +1088,19 @@ void hide_app() {
 void activate_app() {
     NSApplication *app = [NSApplication sharedApplication];
 
+    if (WARP_BENCH_HIDDEN) {
+        return;
+    }
     if (![app isActive]) {
         [app activateIgnoringOtherApps:YES];
     }
 }
 
 void show_window_and_focus_app(WarpWindow<WarpWindowProtocol> *window, bool bringToFront) {
+    if (WARP_BENCH_HIDDEN) {
+        [window makeKeyAndOrderFront:nil];
+        return;
+    }
     previouslyActiveAppPID = [PreviousStateHelper storePreviousState];
 
     // Make sure the window is included in the application's window list.  This
@@ -1085,6 +1137,10 @@ void show_window_and_focus_app(WarpWindow<WarpWindowProtocol> *window, bool brin
 }
 
 void hide_window(WarpWindow<WarpWindowProtocol> *window) {
+    if (WARP_BENCH_HIDDEN) {
+        [window orderOut:nil];
+        return;
+    }
     NSRunningApplication *runningApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
 
     // Don't activate to previous state if:
@@ -1158,6 +1214,10 @@ void position_at_given_location(WarpWindow<WarpWindowProtocol> *window, NSPoint 
 }
 
 void order_front_without_focus(WarpWindow<WarpWindowProtocol> *window, NSPoint origin) {
+    if (WARP_BENCH_HIDDEN) {
+        [window makeKeyAndOrderFront:nil];
+        return;
+    }
     [window setFrameOrigin:origin];
     [window orderFront:nil];
 }

@@ -38,6 +38,7 @@ impl IntervalTimer {
 
     pub fn mark_interval_end(&mut self, name: impl Into<String>) {
         let name = name.into();
+        warpui_core::latency::label(&name);
         tracing::info!(name);
         self.intervals
             .push(TimingInterval::new(name, Instant::now()))

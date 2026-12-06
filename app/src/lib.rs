@@ -796,6 +796,7 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
     let pty_spawner =
         terminal::local_tty::spawner::PtySpawner::new().context("Failed to create pty spawner")?;
 
+    warpui::latency::label("pty spawner ready");
     let callbacks = { app_callbacks(launch_mode.is_integration_test()) };
     let mut app_builder = if launch_mode.is_headless() {
         warpui::platform::AppBuilder::new_headless(
@@ -818,6 +819,9 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
 
         let activate_on_launch = !launch_mode.is_integration_test()
             || std::env::var("WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS").is_ok();
+        // A driven benchmark runs hidden and must not take focus from the app in use.
+        let activate_on_launch = activate_on_launch
+            && !(cfg!(feature = "bench") && matches!(launch_mode, LaunchMode::Test { .. }));
         app_builder.set_activate_on_launch(activate_on_launch);
 
         let dev_icon = ASSETS.get("bundled/png/local.png")?;
@@ -963,6 +967,7 @@ pub(crate) fn initialize_app(
     // WARNING: Errors that happen here before crash_reporting::init will not be collected in
     // Sentry. Only the dependencies of crash_reporting should be initialized here. Avoid adding
     // any other stuff here, as failures will be silent. Push them to pre_sentry_errors instead.
+    warpui::latency::label("initialize_app");
     let data_domain = ChannelState::data_domain();
     let secure_storage_service_name = launch_mode.secure_storage_service_name(&data_domain);
 
@@ -990,6 +995,7 @@ pub(crate) fn initialize_app(
 
     ctx.add_singleton_model(WarpConfig::new);
     ctx.add_singleton_model(|_ctx| SettingsManager::default());
+    warpui::latency::label("config loaded");
 
     let user_defaults_on_startup = settings::init(startup_toml_parse_error, ctx);
     timer.mark_interval_end("READ_USER_DEFAULTS_AND_INITIALIZE_SETTINGS");

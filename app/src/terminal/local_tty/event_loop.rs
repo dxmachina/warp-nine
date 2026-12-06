@@ -218,7 +218,10 @@ where
                 }
                 // Otherwise, track how many additional bytes we read and move
                 // on to byte processing.
-                Ok(got) => bytes_in_buffer += got,
+                Ok(got) => {
+                    warpui::latency::mark_with(warpui::latency::Stage::PtyRead, got as u64);
+                    bytes_in_buffer += got
+                }
                 Err(err) => match err.kind() {
                     ErrorKind::Interrupted | ErrorKind::WouldBlock => {
                         if err.kind() == ErrorKind::WouldBlock {
@@ -273,6 +276,7 @@ where
         // Queue a terminal redraw if we processed some number
         // of non-(synchronized output) bytes.
         if bytes_processed > state.parser.sync_output_buffer_len().unwrap_or(0) {
+            warpui::latency::mark(warpui::latency::Stage::WakeupSent);
             self.event_listener.send_wakeup_event();
         }
 
@@ -295,6 +299,7 @@ where
                         break 'write_many;
                     }
                     Ok(n) => {
+                        warpui::latency::mark_with(warpui::latency::Stage::PtyWritten, n as u64);
                         current.advance(n);
                         if current.finished() {
                             state.goto_next();

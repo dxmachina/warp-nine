@@ -27,6 +27,14 @@ name = "warp"
 path = "src/bin/local.rs"
 test = false
 
+# The app with a scripted driver and stage timestamps, for measuring latency beside
+# the installed app without touching its data or focus. See script/bench.
+[[bin]]
+name = "warp-nine-bench"
+path = "src/bin/bench.rs"
+required-features = ["bench"]
+test = false
+
 [[bin]]
 name = "integration"
 path = "src/bin/integration.rs"
@@ -817,6 +825,15 @@ test-util = [
 team_workflows = ["team_features_override"]
 terminal_lifecycle_recovery = []
 toggle_bootstrap_block = []
+# A benchmark build: see the `warp-nine-bench` binary. Never part of a shipping build.
+bench = [
+    "integration_tests",
+    "warpui/defer_scene_build",
+    "warpui/latency_trace",
+    "warpui/bench_window",
+    "warpui_core/full_background_executor",
+    "warp_core/bench",
+]
 # Feature enabled only when app is compiled for integration tests.
 integration_tests = [
     "warp_cli/integration_tests",

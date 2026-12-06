@@ -1072,6 +1072,8 @@ impl super::super::Renderer for Renderer {
         let drawable = metal_layer
             .nextDrawable()
             .expect("CAMetalLayer with allowsNextDrawableTimeout disabled always vends a drawable");
+        crate::platform::mac::latency::frame_stage(warpui_core::latency::Stage::DrawableAcquired);
+        crate::platform::mac::latency::watch_drawable(&drawable);
 
         let ctx = &MetalDrawContext {
             device: metal_device,

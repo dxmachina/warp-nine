@@ -5,6 +5,7 @@
 
 #import "alert.h"
 #import "app.h"
+#import "bench.h"
 #import "host_view.h"
 #import "hotkey.h"
 #import "menus.h"
@@ -236,7 +237,22 @@ NSUInteger activeScreenId() {
     }
 }
 
+#ifdef WARP_BENCH
+// A hidden benchmark must never hold the keyboard. If the system activates it anyway,
+// end the run at once rather than swallow what the person at the machine is typing.
+- (void)applicationWillBecomeActive:(NSNotification *)note {
+    if (WARP_BENCH_HIDDEN) {
+        NSLog(@"bench: activated by the system; frontmost was %@; windows %@",
+              [[NSWorkspace sharedWorkspace] frontmostApplication], [NSApp windows]);
+        _exit(86);
+    }
+}
+#endif
+
 - (void)applicationDidBecomeActive:(NSNotification *)note {
+#ifdef WARP_BENCH
+    if (WARP_BENCH_HIDDEN) _exit(86);
+#endif
     if (rustWrapper) warp_app_did_become_active(note.object);
 }
 
@@ -468,6 +484,9 @@ static BOOL isSystemInitiatedTermination(void) {
 }
 
 - (BOOL)setDockIconVisible:(BOOL)visible {
+    if (WARP_BENCH_HIDDEN) {
+        return YES;
+    }
     NSApplicationActivationPolicy policy =
         visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
     return [NSApp setActivationPolicy:policy];
@@ -500,6 +519,32 @@ static BOOL isSystemInitiatedTermination(void) {
     [delegate setForceTermination];
 }
 
+#ifdef WARP_BENCH
+// A hidden benchmark never activates itself, whatever asks. The log says who did.
+- (void)activateIgnoringOtherApps:(BOOL)flag {
+    if (WARP_BENCH_HIDDEN) {
+        NSLog(@"bench: ignored activateIgnoringOtherApps: from %@", [NSThread callStackSymbols]);
+        return;
+    }
+    [super activateIgnoringOtherApps:flag];
+}
+
+- (void)activate {
+    if (WARP_BENCH_HIDDEN) {
+        NSLog(@"bench: ignored activate from %@", [NSThread callStackSymbols]);
+        return;
+    }
+    [super activate];
+}
+
+- (void)requestUserAttention:(NSRequestUserAttentionType)requestType {
+    if (WARP_BENCH_HIDDEN) {
+        return;
+    }
+    [super requestUserAttention:requestType];
+}
+#endif
+
 - (void)showModal:(NSAlert *)alert modalId:(NSUInteger)modalId {
     dispatch_async(dispatch_get_main_queue(), ^{
       NSModalResponse response = configureAndRunModal(alert, self);
@@ -527,6 +572,16 @@ WarpApplication *get_warp_app() {
       // Hack to work around the fact that warp is frequently tested as a
       // standalone (unbundled) binary.
       app.activationPolicy = NSApplicationActivationPolicyRegular;
+#ifdef WARP_BENCH
+      if (WARP_BENCH_HIDDEN) {
+          // Cannot be activated at all, and is timed as a frontmost app would be
+          // rather than being put into App Nap.
+          app.activationPolicy = NSApplicationActivationPolicyProhibited;
+          [[[NSProcessInfo processInfo]
+              beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                                reason:@"benchmark"] retain];
+      }
+#endif
     });
     return app;
 }

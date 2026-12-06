@@ -21,6 +21,13 @@ schema_gen = ["dep:schemars"]
 settings_value = ["dep:settings_value"]
 # Enables utilities for testing.
 test-util = []
+# Records stage timestamps for input latency and startup; see src/latency.rs.
+# Never part of a shipping build.
+latency_trace = []
+# Keeps the background executor at one thread per core when `integration_tests` is on,
+# as it is in the shipping app, instead of the single thread tests get. For benchmark
+# builds, which use the test driver but must time what the app really does.
+full_background_executor = []
 
 [dependencies]
 warp_errors.workspace = true

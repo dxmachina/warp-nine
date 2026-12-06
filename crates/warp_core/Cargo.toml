@@ -6,6 +6,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# Keeps a benchmark build's data apart from the installed app's: the data profile is
+# always on, and the shared app-group container is never used. See `ChannelState::data_profile`.
+bench = []
 integration_tests = []
 local_fs = []
 release_bundle = []

@@ -260,6 +260,7 @@ pub(crate) extern "C-unwind" fn warp_app_send_global_keybinding(
 pub unsafe extern "C-unwind" fn warp_app_will_finish_launching(this: &mut Object) {
     unsafe {
         log::info!("application will finish launching");
+        warpui_core::latency::label("app will finish launching");
 
         let app = get_app(this);
 

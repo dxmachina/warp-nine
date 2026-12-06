@@ -142,7 +142,9 @@ impl Drop for Background {
 
 impl Default for Background {
     fn default() -> Self {
-        let num_threads = if cfg!(any(test, feature = "integration_tests")) {
+        let num_threads = if cfg!(any(test, feature = "integration_tests"))
+            && !cfg!(feature = "full_background_executor")
+        {
             // For tests, limit each test to a single background thread.
             // When running unit tests via [`App::test()`] on machines with
             // many logical cores, the time it takes to spawning the background

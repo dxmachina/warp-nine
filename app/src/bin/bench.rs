@@ -1,0 +1,259 @@
+//! WarpNine with a scripted driver and stage timestamps, for measuring latency.
+//!
+//! Built only with the `bench` feature. It is a different app from the installed one:
+//! its own bundle id, log file and data profile, no keychain, no login item, and it
+//! never reads or writes the installed app's directories.
+//!
+//! With `WARP_BENCH_SCENARIO` set it runs hidden: the window is never shown, cannot
+//! take focus, and the process exits if the system activates it anyway. Without it, it
+//! runs as the ordinary app (visible, typed into by hand), which is the only way to
+//! record on-glass times. Either way `WARP_LATENCY_TRACE` names the file that receives
+//! the timestamps; `script/bench` drives this binary and reads that file.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use warp::integration_testing::terminal::util::ExpectedExitStatus;
+use warp::integration_testing::terminal::{
+    assert_active_block_received_precmd, assert_command_executed,
+    assert_single_terminal_in_tab_bootstrapped, execute_command_for_single_terminal_in_tab,
+    execute_long_running_command, wait_until_bootstrapped_single_pane_for_tab,
+};
+use warp::integration_testing::view_getters::workspace_view;
+use warp::integration_testing::workspace::assert_tab_count;
+use warp::workspace::WorkspaceAction;
+use warp_core::AppId;
+use warp_core::channel::{Channel, ChannelConfig, ChannelState, OzConfig, WarpServerConfig};
+use warpui::integration::{Builder, TestStep};
+use warpui::latency::{self, Note};
+
+fn main() -> Result<()> {
+    ChannelState::set(ChannelState::new(
+        Channel::Oss,
+        ChannelConfig {
+            app_id: AppId::new("dev", "warp", "WarpNineBench"),
+            logfile_name: "warp-nine-bench.log".into(),
+            server_config: WarpServerConfig::production(),
+            oz_config: OzConfig::production(),
+            telemetry_config: None,
+            crash_reporting_config: None,
+            autoupdate_config: None,
+            mcp_static_config: None,
+        },
+    ));
+
+    // The app starts itself again with arguments for its helper processes (the terminal
+    // server, for one). Those take the ordinary entry point and are not traced.
+    if std::env::args_os().len() > 1 {
+        return warp::run();
+    }
+
+    latency::init();
+    latency::note(Note::ProcessStart);
+
+    let Ok(scenario) = std::env::var("WARP_BENCH_SCENARIO") else {
+        return warp::run();
+    };
+
+    // Draw for real (the driver's default is a window with no renderer at all), but in
+    // a window nobody can see or focus.
+    // SAFETY: no other thread exists yet.
+    unsafe { std::env::set_var("WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS", "1") };
+    let (width, height) = window_size();
+    warpui::platform::mac::set_bench_hidden(width, height);
+
+    let driver = scenario_steps(&scenario)
+        .into_iter()
+        .fold(
+            Builder::new(std::env::temp_dir())
+                // The driver deletes its root directory when it finishes. Give it a fresh
+                // temporary one of its own, and never let it redirect HOME.
+                .use_tmp_filesystem_for_test_root_directory()
+                .with_timeout(Duration::from_secs(env_u64("WARP_BENCH_TIMEOUT_SECS", 240))),
+            Builder::with_step,
+        )
+        .build(&scenario, false);
+
+    warp::run_integration_test(driver)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// The hidden window's size in points, from `WARP_BENCH_WINDOW=<width>x<height>`.
+fn window_size() -> (f64, f64) {
+    std::env::var("WARP_BENCH_WINDOW")
+        .ok()
+        .and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            Some((width.parse().ok()?, height.parse().ok()?))
+        })
+        .unwrap_or((1600.0, 1000.0))
+}
+
+/// A step that only records `text` in the trace.
+fn label(text: &'static str) -> TestStep {
+    TestStep::new(text).with_setup(move |_| latency::label(text))
+}
+
+/// Gaps between keys, chosen so that successive keys land at different points of a
+/// 60 Hz or 120 Hz refresh interval.
+const KEY_GAPS_MS: [u64; 7] = [47, 53, 59, 61, 67, 71, 73];
+
+fn key_gap(index: u64) -> Duration {
+    Duration::from_millis(KEY_GAPS_MS[index as usize % KEY_GAPS_MS.len()])
+}
+
+/// Keys typed into a program that is running in the terminal.
+fn keys_to_running_program(count: u64) -> Vec<TestStep> {
+    (0..count)
+        .map(|index| {
+            let key = char::from(b'a' + (index % 26) as u8).to_string();
+            TestStep::new("key")
+                .with_setup(|_| latency::label("key"))
+                .with_keystrokes(&[key])
+                .set_post_step_pause(key_gap(index))
+        })
+        .collect()
+}
+
+fn scenario_steps(scenario: &str) -> Vec<TestStep> {
+    let count = env_u64("WARP_BENCH_COUNT", 100);
+    if scenario == "restore" {
+        // Start from a saved session. Which tab is in front is not known here, so give
+        // the app `count` seconds to bring it to its prompt; the trace has the times.
+        return vec![
+            label("restoring").set_post_step_pause(Duration::from_secs(count)),
+            label("done").set_post_step_pause(Duration::from_millis(600)),
+        ];
+    }
+    let mut steps = vec![
+        wait_until_bootstrapped_single_pane_for_tab(0),
+        label("ready"),
+    ];
+
+    match scenario {
+        // Start to prompt; the trace already has everything.
+        "launch" => {}
+
+        // Enter to the next prompt, with a builtin that does nothing.
+        "enter" => {
+            for index in 0..count {
+                let command = format!(": {index}");
+                steps.push(
+                    TestStep::new("type command")
+                        .with_typed_characters(&[&command])
+                        .set_post_step_pause(Duration::from_millis(40)),
+                );
+                steps.push(
+                    TestStep::new("enter")
+                        .with_setup(|_| latency::label("enter"))
+                        .with_keystrokes(&["enter"])
+                        .add_named_assertion("command ran", assert_command_executed(0, 0, command))
+                        .add_named_assertion(
+                            "next prompt",
+                            assert_active_block_received_precmd(0, 0),
+                        )
+                        .set_post_step_pause(Duration::from_millis(60)),
+                );
+            }
+        }
+
+        // A key typed into `cat`: the tty echoes it straight back.
+        "cat" => {
+            steps.push(execute_long_running_command(0, "cat".to_owned()));
+            steps.push(label("settle").set_post_step_pause(Duration::from_millis(500)));
+            steps.extend(keys_to_running_program(count));
+        }
+
+        // A key typed into a raw-mode program that answers in two parts, an echo and
+        // then a redraw. `WARP_BENCH_HELPER` is the command line that starts it.
+        "raw" => {
+            let helper = std::env::var("WARP_BENCH_HELPER")
+                .expect("the raw scenario needs WARP_BENCH_HELPER");
+            steps.push(execute_long_running_command(0, helper));
+            steps.push(label("settle").set_post_step_pause(Duration::from_millis(1500)));
+            steps.extend(keys_to_running_program(count));
+        }
+
+        // A new tab, to its prompt.
+        "newtab" => {
+            for index in 0..count as usize {
+                steps.push(
+                    // Cmd-T is a menu shortcut, which a synthetic key does not reach, so
+                    // the tab is opened by the action the menu item dispatches.
+                    TestStep::new("new tab")
+                        .with_action(|app, window_id, _| {
+                            let workspace = workspace_view(app, window_id);
+                            latency::label("newtab");
+                            app.update(|ctx| {
+                                ctx.dispatch_typed_action_for_view(
+                                    window_id,
+                                    workspace.id(),
+                                    &WorkspaceAction::AddDefaultTab,
+                                );
+                            });
+                        })
+                        .set_timeout(Duration::from_secs(20))
+                        .add_named_assertion("the tab exists", assert_tab_count(index + 2))
+                        .add_named_assertion("new tab is at its prompt", move |app, window_id| {
+                            assert_single_terminal_in_tab_bootstrapped(app, window_id, index + 1)
+                        })
+                        .set_post_step_pause(Duration::from_millis(400)),
+                );
+            }
+        }
+
+        // Characters typed at the prompt, into the input editor.
+        "input" => {
+            let text = "git log --oneline --graph --decorate origin/main..HEAD -- app/src";
+            for index in 0..count {
+                let position = index as usize % (text.len() + 1);
+                if position == text.len() {
+                    // End of the line: clear it and start again.
+                    steps.push(
+                        TestStep::new("clear line")
+                            .with_keystrokes(&["ctrl-c"])
+                            .set_post_step_pause(Duration::from_millis(300)),
+                    );
+                    continue;
+                }
+                let character = &text[position..position + 1];
+                steps.push(
+                    TestStep::new("input")
+                        .with_setup(|_| latency::label("input"))
+                        .with_typed_characters(&[character])
+                        .set_post_step_pause(key_gap(index)),
+                );
+            }
+        }
+
+        // `cat` of a large file, to its last byte. `WARP_BENCH_FILE` is the file.
+        "throughput" => {
+            let file = std::env::var("WARP_BENCH_FILE")
+                .expect("the throughput scenario needs WARP_BENCH_FILE");
+            for _ in 0..count {
+                steps.push(label("throughput"));
+                steps.push(
+                    execute_command_for_single_terminal_in_tab(
+                        0,
+                        format!("cat {file}"),
+                        ExpectedExitStatus::Success,
+                        (),
+                    )
+                    .set_timeout(Duration::from_secs(120)),
+                );
+            }
+        }
+
+        other => panic!("unknown WARP_BENCH_SCENARIO {other:?}"),
+    }
+
+    // Leave time for the last frames and for the trace to reach its file.
+    steps.push(label("done").set_post_step_pause(Duration::from_millis(600)));
+    steps
+}

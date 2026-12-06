@@ -279,6 +279,10 @@ pub fn secure_state_dir() -> Option<PathBuf> {
     if ChannelState::channel() == Channel::Integration {
         return None;
     }
+    // Nor in a benchmark build: the app-group container is shared with the installed app.
+    if cfg!(feature = "bench") {
+        return None;
+    }
 
     #[cfg(target_os = "macos")]
     if let Some(app_group_root) = app_group_container_path() {

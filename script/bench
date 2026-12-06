@@ -1,0 +1,849 @@
+#!/usr/bin/env python3
+"""Build and run the WarpNine latency benchmark.
+
+    script/bench build                      build target/bench/WarpNineBench.app
+    script/bench run cat                    run one scenario and print its numbers
+    script/bench run enter --shell user     ... with your own zsh configuration
+    script/bench run cat --runs 6 \\
+        --variant base --variant quiet:RUST_LOG=warn
+                                            alternate two variants run by run
+    script/bench visible                    open the visible copy, to type into by hand
+    script/bench report FILE...             print the numbers from saved results
+
+Scenarios: launch, restore (launch from a copy of the installed app's saved
+session), enter, cat, raw, newtab, input, throughput.
+
+The benchmark app is a separate app (dev.warp.WarpNineBench). It keeps its data in
+its own profile, never opens a visible window in a scripted run, cannot take keyboard
+focus, and quits if the system activates it anyway. A scripted run therefore reports
+times up to frame submission; only `visible` can see the display.
+
+A variant is NAME[:KEY=VALUE,...]. Each KEY=VALUE is put in the app's environment,
+except `bin=PATH`, which runs another build of the benchmark binary in the bundle.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import plistlib
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+TARGET_DIR = REPO / "target" / "bench"
+RUST_TARGET = "aarch64-apple-darwin" if os.uname().machine == "arm64" else "x86_64-apple-darwin"
+PROFILE = "release-lto"
+FEATURES = "bench,release_bundle,extern_plist,gui"
+BINARY = TARGET_DIR / RUST_TARGET / PROFILE / "warp-nine-bench"
+BUNDLE = TARGET_DIR / "WarpNineBench.app"
+VISIBLE_BUNDLE = TARGET_DIR / "WarpNineBenchVisible.app"
+RESULTS_DIR = TARGET_DIR / "results"
+HELPERS = REPO / "script" / "bench_helpers"
+
+HOME = pathlib.Path.home()
+DATA_PROFILE = "bench"
+# Everything the benchmark app writes. Wiped before every run; the names are fixed
+# here and checked in `wipe`, so that nothing of the installed app's can be named.
+BENCH_CONFIG_DIR = HOME / f".warp-oss-{DATA_PROFILE}"
+BENCH_LOG = HOME / "Library" / "Logs" / "warp-nine-bench.log"
+LIVE_CONFIG_DIR = HOME / ".warp-oss"
+
+SCENARIOS = ["launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput"]
+DEFAULT_COUNTS = {
+    "launch": 1,
+    # For restore this is how many seconds the app is given.
+    "restore": 8,
+    "enter": 40,
+    "cat": 150,
+    "raw": 150,
+    "newtab": 8,
+    "input": 130,
+    "throughput": 3,
+}
+
+
+def bench_state_dir(bundle_id):
+    return HOME / "Library" / "Application Support" / f"{bundle_id}-{DATA_PROFILE}"
+
+
+def now_ns():
+    return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+
+
+# --------------------------------------------------------------------------- build
+
+
+def info_plist(bundle_id, name, background_only):
+    plist = {
+        "CFBundleDevelopmentRegion": "English",
+        "CFBundleDisplayName": name,
+        "CFBundleExecutable": "warp-nine-bench",
+        "CFBundleIdentifier": bundle_id,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": name,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "0.0.0",
+        "NSHighResolutionCapable": True,
+        "UIDesignRequiresCompatibility": True,
+    }
+    if background_only:
+        # LaunchServices will not make a background-only app frontmost.
+        plist["LSBackgroundOnly"] = True
+    return plist
+
+
+def assemble_bundle(bundle, bundle_id, name, background_only, binary=BINARY):
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    macos = bundle / "Contents" / "MacOS"
+    macos.mkdir(parents=True)
+    shutil.copy2(binary, macos / "warp-nine-bench")
+    resources = bundle / "Contents" / "Resources"
+    # The resources are the same files the release bundle carries.
+    for source in (
+        REPO / "target" / RUST_TARGET / PROFILE / "bundle" / "osx" / "WarpNine.app",
+        pathlib.Path("/Applications/WarpNine.app"),
+    ):
+        if (source / "Contents" / "Resources").is_dir():
+            shutil.copytree(source / "Contents" / "Resources", resources, symlinks=True)
+            break
+    else:
+        resources.mkdir()
+    with open(bundle / "Contents" / "Info.plist", "wb") as handle:
+        plistlib.dump(info_plist(bundle_id, name, background_only), handle)
+    subprocess.run(
+        ["codesign", "--force", "--deep", "--sign", "-", str(bundle)],
+        check=True,
+        capture_output=True,
+    )
+    lsregister = (
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+        "LaunchServices.framework/Support/lsregister"
+    )
+    subprocess.run([lsregister, "-f", str(bundle)], check=False, capture_output=True)
+
+
+def cmd_build(args):
+    env = dict(os.environ)
+    env["PATH"] = f"{HOME}/.cargo/bin:" + env.get("PATH", "")
+    command = [
+        "cargo", "build",
+        "--profile", PROFILE,
+        "--bin", "warp-nine-bench",
+        "--features", FEATURES,
+        "--target", RUST_TARGET,
+        "--target-dir", str(TARGET_DIR),
+    ]  # fmt: skip
+    print("+", " ".join(command), flush=True)
+    started = time.time()
+    subprocess.run(command, cwd=REPO, env=env, check=True)
+    print(f"built in {time.time() - started:.0f} s")
+    assemble_bundle(BUNDLE, "dev.warp.WarpNineBench", "WarpNineBench", background_only=True)
+    if args.keep_as:
+        kept = TARGET_DIR / "bin" / args.keep_as
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(BINARY, kept)
+        print(f"kept a copy as {kept}")
+    print(f"bundle: {BUNDLE}")
+
+
+# ----------------------------------------------------------------------------- run
+
+
+def wipe(bundle_id):
+    """Removes what the benchmark app wrote last time. Only ever its own paths."""
+    for path in (BENCH_CONFIG_DIR, bench_state_dir(bundle_id)):
+        assert path.name.endswith(f"-{DATA_PROFILE}") and "ench" in path.name, path
+        assert path != LIVE_CONFIG_DIR
+        if path.exists():
+            shutil.rmtree(path)
+    for path in BENCH_LOG.parent.glob("warp-nine-bench.log*"):
+        path.unlink()
+
+
+def seed_settings():
+    """Gives the benchmark app the installed app's appearance: font, theme, zoom, tabs."""
+    BENCH_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("settings.toml", "keybindings.yaml"):
+        source = LIVE_CONFIG_DIR / name
+        if source.is_file():
+            shutil.copy2(source, BENCH_CONFIG_DIR / name)
+
+
+def app_environment(shell, scratch, trace, scenario, count, extra):
+    """What a GUI app gets from the system, not this terminal's environment."""
+    env = {
+        "HOME": str(HOME),
+        "USER": os.environ.get("USER", ""),
+        "LOGNAME": os.environ.get("LOGNAME", os.environ.get("USER", "")),
+        "SHELL": os.environ.get("SHELL", "/bin/zsh"),
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "LANG": os.environ.get("LANG", "en_US.UTF-8"),
+        "WARP_DATA_PROFILE": DATA_PROFILE,
+        "WARP_LATENCY_TRACE": str(trace),
+        # Whatever the shell's configuration, typed commands never reach a real history.
+        "HISTFILE": str(scratch / "history"),
+        "DISABLE_AUTO_UPDATE": "true",
+    }
+    if "__CF_USER_TEXT_ENCODING" in os.environ:
+        env["__CF_USER_TEXT_ENCODING"] = os.environ["__CF_USER_TEXT_ENCODING"]
+    if scenario:
+        env["WARP_BENCH_SCENARIO"] = scenario
+        env["WARP_BENCH_COUNT"] = str(count)
+        env["WARP_BENCH_HELPER"] = f"/usr/bin/python3 {HELPERS / 'tui_echo.py'}"
+        env["WARP_BENCH_FILE"] = str(scratch / "throughput.txt")
+    if shell == "norc":
+        empty = scratch / "zdotdir"
+        empty.mkdir(exist_ok=True)
+        env["ZDOTDIR"] = str(empty)
+    env.update(extra)
+    return env
+
+
+def frontmost_asn():
+    try:
+        return subprocess.run(
+            ["lsappinfo", "front"], capture_output=True, text=True, timeout=2
+        ).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def frontmost_pid(asn):
+    try:
+        text = subprocess.run(
+            ["lsappinfo", "info", "-only", "pid", asn], capture_output=True, text=True, timeout=2
+        ).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    found = re.search(r"pid\"?\s*=\s*(\d+)", text)
+    return int(found.group(1)) if found else None
+
+
+def watch_focus(process, stop, tripped):
+    """Second line of defence: kill the benchmark app if it is ever frontmost."""
+    last_asn = None
+    while not stop.is_set() and process.poll() is None:
+        asn = frontmost_asn()
+        if asn and asn != last_asn:
+            last_asn = asn
+            if frontmost_pid(asn) == process.pid:
+                process.kill()
+                tripped.set()
+                return
+        stop.wait(0.03)
+
+
+def write_throughput_file(path, megabytes=40):
+    line = (b"The quick brown fox jumps over the lazy dog. " * 3)[:119] + b"\n"
+    with open(path, "wb") as handle:
+        for _ in range(megabytes * 1024 * 1024 // len(line)):
+            handle.write(line)
+
+
+INSTALLED_BINARY = None
+
+
+LIVE_DATABASE = (
+    HOME / "Library" / "Group Containers" / "2BBY89MBSN.dev.warp" / "Library"
+    / "Application Support" / "dev.warp.WarpNine" / "warp.sqlite"
+)  # fmt: skip
+
+
+def seed_session(bundle_id):
+    """Copies the installed app's saved session into the benchmark's profile.
+
+    A consistent snapshot taken through sqlite, which only reads the installed app's
+    database. The copy is deleted with the rest of the profile before the next run.
+    """
+    state = bench_state_dir(bundle_id)
+    state.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["sqlite3", f"file:{LIVE_DATABASE}?mode=ro", f".backup '{state / 'warp.sqlite'}'"],
+        check=True,
+        capture_output=True,
+    )
+
+
+def run_once(scenario, count, shell, extra_env, binary, timeout, restore_live=False):
+    bundle_id = "dev.warp.WarpNineBench"
+    if not BUNDLE.exists():
+        sys.exit(f"{BUNDLE} does not exist; run `script/bench build` first")
+    executable = BUNDLE / "Contents" / "MacOS" / "warp-nine-bench"
+    global INSTALLED_BINARY
+    if binary != INSTALLED_BINARY:
+        # Which build of the benchmark binary the bundle runs.
+        shutil.copy2(binary, executable)
+        subprocess.run(
+            ["codesign", "--force", "--deep", "--sign", "-", str(BUNDLE)],
+            check=True,
+            capture_output=True,
+        )
+        INSTALLED_BINARY = binary
+        # The first start of a newly signed binary pays for validating it. Do that
+        # now (this prints the usage text and exits) rather than in a measured run.
+        for _ in range(2):
+            subprocess.run(
+                [str(executable), "--help"],
+                env={"WARP_CLI_MODE": "1", "HOME": str(HOME), "PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                timeout=120,
+            )
+    wipe(bundle_id)
+    seed_settings()
+    if restore_live:
+        seed_session(bundle_id)
+    with tempfile.TemporaryDirectory(prefix="warp-bench-") as scratch_name:
+        scratch = pathlib.Path(scratch_name)
+        trace = scratch / "trace.txt"
+        if scenario == "throughput":
+            write_throughput_file(scratch / "throughput.txt")
+        env = app_environment(shell, scratch, trace, scenario, count, extra_env)
+        env["WARP_BENCH_TIMEOUT_SECS"] = str(timeout)
+        output = open(scratch / "output.txt", "wb")
+        started_ns = now_ns()
+        process = subprocess.Popen(
+            [str(executable)],
+            env=env,
+            cwd=str(scratch),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        stop, tripped = threading.Event(), threading.Event()
+        watcher = threading.Thread(target=watch_focus, args=(process, stop, tripped), daemon=True)
+        watcher.start()
+        try:
+            status = process.wait(timeout=timeout + 30)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            status = process.wait()
+        finally:
+            stop.set()
+            watcher.join(timeout=2)
+            # The shells it started are in its session; make sure none is left behind.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        output.close()
+        text = trace.read_text() if trace.exists() else ""
+        tail = (scratch / "output.txt").read_text(errors="replace")[-3000:]
+    if tripped.is_set() or status == 86:
+        # Keep what there is to explain it: the trace, and the end of the app's log.
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        kept = RESULTS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{scenario}-activated.txt"
+        log_tail = BENCH_LOG.read_text(errors="replace")[-6000:] if BENCH_LOG.exists() else ""
+        guard = "the watchdog" if tripped.is_set() else "the app's own guard"
+        kept.write_text(
+            f"stopped by {guard}; exit status {status}\n\n--- output ---\n{tail}\n"
+            f"--- log ---\n{log_tail}\n--- trace tail ---\n{text[-3000:]}\n"
+        )
+        sys.exit(
+            f"the benchmark app was activated and has been stopped by {guard}; "
+            f"nothing was measured. Details: {kept}"
+        )
+    records = parse_trace(text)
+    if status != 0 and BENCH_LOG.exists():
+        # Why it failed is in the app's own log: keep the first error and what follows.
+        log = BENCH_LOG.read_text(errors="replace")
+        at = log.find("[ERROR]")
+        tail += "\n--- log ---\n" + (log[at : at + 1500] if at >= 0 else log[-1500:])
+    return {
+        "scenario": scenario,
+        "status": status,
+        "exec_ns": started_ns,
+        "records": records,
+        "output_tail": tail,
+    }
+
+
+# ------------------------------------------------------------------------ analysis
+
+
+def parse_trace(text):
+    records = []
+    for line in text.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) < 3:
+            continue
+        stage, at, rest = parts
+        try:
+            at = int(at)
+        except ValueError:
+            continue
+        if stage == "Label":
+            records.append(("Label", at, rest))
+        else:
+            try:
+                records.append((stage, at, int(rest)))
+            except ValueError:
+                continue
+    records.sort(key=lambda record: record[1])
+    return records
+
+
+NOTES = {
+    0: "ProcessStart", 1: "WindowOpened", 2: "Bootstrapped", 3: "Precmd",
+    4: "BlockFinished", 5: "DriverStep", 6: "DriverDone", 7: "EditorInsert",
+    8: "SessionRequested",
+}  # fmt: skip
+
+
+class Trace:
+    def __init__(self, records):
+        self.records = records
+        self.by_stage = {}
+        for stage, at, aux in records:
+            if stage == "Note":
+                stage = "Note:" + NOTES.get(aux, str(aux))
+            self.by_stage.setdefault(stage, []).append((at, aux))
+        self.frames = {}
+        for stage in ("FrameStart", "SceneBuilt", "DrawableAcquired", "FrameCommitted", "FramePresented"):
+            for at, seq in self.by_stage.get(stage, []):
+                self.frames.setdefault(seq, {})[stage] = at
+
+    def first(self, stage, after, before=None):
+        """The first `stage` record at or after `after` (and before `before`)."""
+        for at, aux in self.by_stage.get(stage, []):
+            if at >= after and (before is None or at < before):
+                return at, aux
+        return None
+
+    def last(self, stage, after, before):
+        found = None
+        for at, aux in self.by_stage.get(stage, []):
+            if after <= at < before:
+                found = (at, aux)
+        return found
+
+    def labels(self, text):
+        return [at for at, label in self.by_stage.get("Label", []) if label == text]
+
+    def frame_after(self, at, before=None):
+        """The first frame that started at or after `at`, as its stage times."""
+        started = self.first("FrameStart", at, before)
+        if not started:
+            return None
+        return self.frames.get(started[1])
+
+    def frames_between(self, start, end):
+        return [aux for at, aux in self.by_stage.get("FrameStart", []) if start <= at < end]
+
+
+def ms(nanoseconds):
+    return nanoseconds / 1e6
+
+
+def frame_parts(row, frame, since, prefix=""):
+    """Adds a frame's stages to `row`, each as time since the previous stage."""
+    row[prefix + "to_frame_start"] = ms(frame["FrameStart"] - since)
+    last = frame["FrameStart"]
+    for stage, name in (
+        ("SceneBuilt", "build_scene"),
+        ("DrawableAcquired", "wait_drawable"),
+        ("FrameCommitted", "encode"),
+    ):
+        if stage in frame:
+            row[prefix + name] = ms(frame[stage] - last)
+            last = frame[stage]
+    if "FramePresented" in frame and "FrameCommitted" in frame:
+        row[prefix + "commit_to_glass"] = ms(frame["FramePresented"] - frame["FrameCommitted"])
+
+
+def analyze_echo(trace, two_part):
+    """Keys typed into a running program: `cat` (one reply) or the raw helper (two)."""
+    rows = []
+    labels = trace.labels("key")
+    done = trace.labels("done")
+    ends = labels[1:] + (done[:1] or [labels[-1] + 200_000_000] if labels else [])
+    for start, end in zip(labels, ends):
+        key = trace.first("InputEvent", start, end)
+        if not key:
+            continue
+        key_at = key[0]
+        written = trace.first("PtyWritten", key_at, end)
+        if not written:
+            continue
+        read = trace.first("PtyRead", written[0], end)
+        if not read:
+            continue
+        parsed = trace.first("WakeupSent", read[0], end)
+        if not parsed:
+            continue
+        row = {
+            "key_to_pty_write": ms(written[0] - key_at),
+            "pty_write_to_echo_read": ms(read[0] - written[0]),
+            "parse": ms(parsed[0] - read[0]),
+        }
+        wakeup = trace.first("Wakeup", parsed[0], end)
+        if wakeup:
+            row["wakeup_to_main_thread"] = ms(wakeup[0] - parsed[0])
+        frame = trace.frame_after(parsed[0], end)
+        if not frame or "FrameCommitted" not in frame:
+            continue
+        frame_parts(row, frame, wakeup[0] if wakeup else parsed[0])
+        row["frames_before_echo"] = len(trace.frames_between(key_at, frame["FrameStart"]))
+        row["key_to_echo_frame"] = ms(frame["FrameCommitted"] - key_at)
+        if "FramePresented" in frame:
+            row["key_to_glass"] = ms(frame["FramePresented"] - key_at)
+        if two_part:
+            last_parsed = trace.last("WakeupSent", parsed[0], end)
+            settled = trace.frame_after(last_parsed[0], end) if last_parsed else None
+            if settled and "FrameCommitted" in settled:
+                row["key_to_settled_frame"] = ms(settled["FrameCommitted"] - key_at)
+                row["frames_per_key"] = len(trace.frames_between(key_at, end))
+        rows.append(row)
+    return rows
+
+
+def analyze_enter(trace):
+    rows = []
+    labels = trace.labels("enter")
+    done = trace.labels("done")
+    ends = labels[1:] + (done[:1] or [labels[-1] + 2_000_000_000] if labels else [])
+    for start, end in zip(labels, ends):
+        key = trace.first("InputEvent", start, end)
+        finished = key and trace.first("Note:BlockFinished", key[0], end)
+        precmd = finished and trace.first("Note:Precmd", finished[0], end)
+        parsed = precmd and trace.first("WakeupSent", precmd[0], end)
+        frame = parsed and trace.frame_after(parsed[0], end)
+        if not frame or "FrameCommitted" not in frame:
+            continue
+        written = trace.first("PtyWritten", key[0], end)
+        row = {
+            "enter_to_pty_write": ms(written[0] - key[0]) if written else None,
+            "pty_write_to_command_done": ms(finished[0] - written[0]) if written else None,
+            "command_done_to_precmd": ms(precmd[0] - finished[0]),
+            "precmd_to_frame": ms(frame["FrameCommitted"] - precmd[0]),
+            "enter_to_prompt_frame": ms(frame["FrameCommitted"] - key[0]),
+            "frames": len(trace.frames_between(key[0], frame["FrameCommitted"])),
+        }
+        rows.append({k: v for k, v in row.items() if v is not None})
+    return rows
+
+
+def analyze_launch(trace, exec_ns):
+    """One row: every milestone as milliseconds since the app was started."""
+    process_start = trace.first("Note:ProcessStart", 0)
+    first_frame = trace.first("FrameCommitted", 0)
+    bootstrapped = trace.first("Note:Bootstrapped", 0)
+    if not (process_start and first_frame and bootstrapped):
+        return []
+    points = [("main", process_start[0])]
+    seen = set()
+    for at, text in trace.by_stage.get("Label", []):
+        if text not in seen and text not in ("ready", "done"):
+            seen.add(text)
+            points.append((text, at))
+    first = trace.frames.get(first_frame[1], {})
+    if "FrameStart" in first:
+        points.append(("first frame started", first["FrameStart"]))
+    points.append(("first frame committed", first_frame[0]))
+    written = trace.first("PtyWritten", 0)
+    if written:
+        points.append(("first write to the shell", written[0]))
+        read = trace.first("PtyRead", written[0])
+        if read:
+            points.append(("first output from the shell", read[0]))
+    points.append(("shell bootstrapped", bootstrapped[0]))
+    prompt = trace.frame_after(bootstrapped[0])
+    if prompt and "FrameCommitted" in prompt:
+        points.append(("prompt frame committed", prompt["FrameCommitted"]))
+    points.sort(key=lambda point: point[1])
+    return [{name: ms(at - exec_ns) for name, at in points}]
+
+
+def analyze_newtab(trace):
+    rows = []
+    labels = trace.labels("newtab")
+    done = trace.labels("done")
+    ends = labels[1:] + (done[:1] or [labels[-1] + 5_000_000_000] if labels else [])
+    for start, end in zip(labels, ends):
+        bootstrapped = trace.first("Note:Bootstrapped", start, end)
+        frame = bootstrapped and trace.frame_after(bootstrapped[0], end)
+        first_frame = trace.frame_after(start, end)
+        if not frame or "FrameCommitted" not in frame or "FrameCommitted" not in first_frame:
+            continue
+        row = {"to_first_frame": ms(first_frame["FrameCommitted"] - start)}
+        written = trace.first("PtyWritten", start, end)
+        if written:
+            row["to_first_write_to_shell"] = ms(written[0] - start)
+        row["to_shell_bootstrapped"] = ms(bootstrapped[0] - start)
+        row["to_prompt_frame"] = ms(frame["FrameCommitted"] - start)
+        rows.append(row)
+    return rows
+
+
+def analyze_input(trace):
+    rows = []
+    labels = trace.labels("input")
+    done = trace.labels("done")
+    ends = labels[1:] + (done[:1] or [labels[-1] + 200_000_000] if labels else [])
+    for start, end in zip(labels, ends):
+        key = trace.first("InputEvent", start, end)
+        frame = key and trace.frame_after(key[0], end)
+        if not frame or "FrameCommitted" not in frame:
+            continue
+        row = {}
+        frame_parts(row, frame, key[0])
+        row["key_to_frame"] = ms(frame["FrameCommitted"] - key[0])
+        if "FramePresented" in frame:
+            row["key_to_glass"] = ms(frame["FramePresented"] - key[0])
+        later = [
+            trace.frames[seq]
+            for seq in trace.frames_between(key[0], min(end, key[0] + 45_000_000))
+            if "FrameCommitted" in trace.frames[seq]
+        ]
+        row["frames_per_key"] = len(later)
+        row["key_to_last_frame"] = ms(later[-1]["FrameCommitted"] - key[0])
+        row["cpu_in_frames"] = sum(ms(f["FrameCommitted"] - f["FrameStart"]) for f in later)
+        rows.append(row)
+    return rows
+
+
+def analyze_throughput(trace):
+    rows = []
+    labels = trace.labels("throughput")
+    done = trace.labels("done")
+    ends = labels[1:] + (done[:1] or [labels[-1] + 120_000_000_000] if labels else [])
+    for start, end in zip(labels, ends):
+        key = trace.first("PtyWritten", start, end)
+        finished = key and trace.first("Note:BlockFinished", key[0], end)
+        if finished:
+            rows.append({
+                "enter_to_done": ms(finished[0] - key[0]),
+                "frames": len(trace.frames_between(key[0], finished[0])),
+            })  # fmt: skip
+    return rows
+
+
+def analyze(result):
+    trace = Trace([tuple(record) for record in result["records"]])
+    scenario = result["scenario"]
+    if scenario == "cat":
+        return analyze_echo(trace, two_part=False)
+    if scenario == "raw":
+        return analyze_echo(trace, two_part=True)
+    if scenario == "enter":
+        return analyze_enter(trace)
+    if scenario in ("launch", "restore"):
+        rows = analyze_launch(trace, result["exec_ns"])
+        if rows and scenario == "restore":
+            rows[0]["shells at their prompt when the run ended"] = len(
+                trace.by_stage.get("Note:Bootstrapped", [])
+            )
+        return rows
+    if scenario == "newtab":
+        return analyze_newtab(trace)
+    if scenario == "input":
+        return analyze_input(trace)
+    if scenario == "throughput":
+        return analyze_throughput(trace)
+    return []
+
+
+def percentile(values, fraction):
+    ordered = sorted(values)
+    if not ordered:
+        return float("nan")
+    index = min(len(ordered) - 1, max(0, round(fraction * (len(ordered) - 1))))
+    return ordered[index]
+
+
+def summarize(rows):
+    """Per-metric (n, median, p90, max) over every row."""
+    summary = {}
+    for row in rows:
+        for name, value in row.items():
+            summary.setdefault(name, []).append(value)
+    return {
+        name: {
+            "n": len(values),
+            "median": statistics.median(values),
+            "p90": percentile(values, 0.9),
+            "max": max(values),
+        }
+        for name, values in summary.items()
+    }
+
+
+def print_summary(title, variants):
+    """`variants` maps a variant name to its rows."""
+    names = list(variants)
+    summaries = {name: summarize(variants[name]) for name in names}
+    metrics = []
+    for name in names:
+        for metric in summaries[name]:
+            if metric not in metrics:
+                metrics.append(metric)
+    print(f"\n{title}")
+    width = max([len(metric) for metric in metrics] + [8])
+    header = f"  {'':{width}}"
+    for name in names:
+        header += f"  {name + ' (median / p90 / max)':>34}"
+    print(header)
+    for metric in metrics:
+        line = f"  {metric:{width}}"
+        for name in names:
+            stats = summaries[name].get(metric)
+            if not stats:
+                line += f"  {'-':>34}"
+                continue
+            unit = "" if metric.startswith("frames") else " ms"
+            cell = f"{stats['median']:.2f} / {stats['p90']:.2f} / {stats['max']:.2f}{unit}"
+            line += f"  {cell:>34}"
+        print(line)
+    for name in names:
+        print(f"  {name}: {len(variants[name])} samples")
+
+
+def parse_variant(spec):
+    name, _, pairs = spec.partition(":")
+    env, binary = {}, None
+    for pair in filter(None, pairs.split(",")):
+        key, _, value = pair.partition("=")
+        if key == "bin":
+            binary = value
+        else:
+            env[key] = value
+    return name, env, binary
+
+
+def cmd_run(args):
+    variants = [parse_variant(spec) for spec in (args.variant or ["run"])]
+    count = args.count or DEFAULT_COUNTS[args.scenario]
+    rows = {name: [] for name, _, _ in variants}
+    saved = []
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for run in range(args.runs):
+        for name, env, binary in variants:
+            result = run_once(
+                args.scenario, count, args.shell, env, binary or str(BINARY), args.timeout,
+                restore_live=args.restore_live or args.scenario == "restore",
+            )
+            result["variant"] = name
+            result["shell"] = args.shell
+            found = analyze(result)
+            rows[name].extend(found)
+            path = RESULTS_DIR / f"{stamp}-{args.scenario}-{args.shell}-{name}-{run}.json"
+            path.write_text(json.dumps(result))
+            saved.append(path)
+            print(
+                f"run {run + 1}/{args.runs} {name}: exit {result['status']}, "
+                f"{len(found)} samples",
+                flush=True,
+            )
+            if result["status"] != 0 or not found:
+                print(result["output_tail"][-1500:])
+            time.sleep(args.pause)
+    # Leave nothing of the benchmark's profile behind (with --restore-live it holds a
+    # copy of the installed app's saved session).
+    wipe("dev.warp.WarpNineBench")
+    print_summary(f"{args.scenario} ({args.shell} shell, {count} per run)", rows)
+    print(f"\nresults: {RESULTS_DIR}/{stamp}-*")
+
+
+def cmd_report(args):
+    grouped = {}
+    for name in args.files:
+        result = json.loads(pathlib.Path(name).read_text())
+        key = (result["scenario"], result.get("shell", ""))
+        grouped.setdefault(key, {}).setdefault(result.get("variant", "run"), []).extend(
+            analyze(result)
+        )
+    for (scenario, shell), variants in grouped.items():
+        print_summary(f"{scenario} ({shell} shell)", variants)
+
+
+def cmd_visible(args):
+    """The visible copy: an ordinary app with its own data, to type into by hand."""
+    bundle_id = "dev.warp.WarpNineBenchVisible"
+    assemble_bundle(VISIBLE_BUNDLE, bundle_id, "WarpNineBench", background_only=False)
+    wipe(bundle_id)
+    seed_settings()
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    trace = RESULTS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-visible-trace.txt"
+    scratch = pathlib.Path(tempfile.mkdtemp(prefix="warp-bench-"))
+    env = app_environment(args.shell, scratch, trace, None, 0, {})
+    print(f"Type into the WarpNineBench window, then quit it (cmd-Q).\ntrace: {trace}")
+    subprocess.run([str(VISIBLE_BUNDLE / "Contents" / "MacOS" / "warp-nine-bench")], env=env)
+    shutil.rmtree(scratch, ignore_errors=True)
+    report_visible(trace)
+
+
+def report_visible(trace_path):
+    trace = Trace(parse_trace(pathlib.Path(trace_path).read_text()))
+    rows = []
+    keys = trace.by_stage.get("KeyHardware", [])
+    for index, (hardware_at, _) in enumerate(keys):
+        end = keys[index + 1][0] if index + 1 < len(keys) else hardware_at + 300_000_000
+        received = trace.first("KeyDown", hardware_at, end + 50_000_000)
+        if not received:
+            continue
+        row = {"hardware_to_app": ms(received[0] - hardware_at)}
+        written = trace.first("PtyWritten", received[0], end)
+        parsed = written and trace.first("WakeupSent", written[0], end)
+        # A key that went to the PTY is shown by the frame after its echo; a key
+        # that went to the input editor by the first frame after the key.
+        frame = trace.frame_after(parsed[0] if parsed else received[0], end)
+        if not frame or "FrameCommitted" not in frame:
+            continue
+        row["to_pty" if parsed else "to_editor"] = 1
+        row["app_to_frame_committed"] = ms(frame["FrameCommitted"] - received[0])
+        if "FramePresented" in frame:
+            row["frame_committed_to_glass"] = ms(frame["FramePresented"] - frame["FrameCommitted"])
+            row["hardware_to_glass"] = ms(frame["FramePresented"] - hardware_at)
+        rows.append(row)
+    for kind in ("to_pty", "to_editor"):
+        chosen = [{k: v for k, v in row.items() if not k.startswith("to_")} for row in rows if kind in row]
+        if chosen:
+            print_summary(f"keys typed by hand, {kind.replace('_', ' ')}", {"visible": chosen})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    build = commands.add_parser("build", help="build the benchmark app")
+    build.add_argument("--keep-as", metavar="NAME", help="also keep the binary as target/bench/bin/NAME")
+    build.set_defaults(run=cmd_build)
+
+    run = commands.add_parser("run", help="run a scenario")
+    run.add_argument("scenario", choices=SCENARIOS)
+    run.add_argument("--count", type=int, help="iterations within one run of the app")
+    run.add_argument("--runs", type=int, default=1, help="launches of the app per variant")
+    run.add_argument("--shell", choices=["norc", "user"], default="norc",
+                     help="zsh with no rc files (default) or with your own configuration")
+    run.add_argument("--variant", action="append", metavar="NAME[:KEY=VALUE,...]")
+    run.add_argument("--restore-live", action="store_true",
+                     help="start from a copy of the installed app's saved session (launch only)")
+    run.add_argument("--timeout", type=int, default=240, help="seconds before a run is abandoned")
+    run.add_argument("--pause", type=float, default=1.0, help="seconds between runs")
+    run.set_defaults(run=cmd_run)
+
+    report = commands.add_parser("report", help="print the numbers from saved results")
+    report.add_argument("files", nargs="+")
+    report.set_defaults(run=cmd_report)
+
+    visible = commands.add_parser("visible", help="open the visible copy, to type into by hand")
+    visible.add_argument("--shell", choices=["norc", "user"], default="user")
+    visible.set_defaults(run=cmd_visible)
+
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

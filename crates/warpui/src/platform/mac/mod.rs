@@ -8,6 +8,7 @@ mod event;
 pub(crate) mod fonts;
 mod geometry;
 mod keycode;
+mod latency;
 mod menus;
 mod notification;
 pub(super) mod rendering;
@@ -79,4 +80,16 @@ impl Drop for AutoreleasePoolGuard {
             let _: () = msg_send![self.0, drain];
         }
     }
+}
+
+/// Makes every window this process opens invisible, click-through and unable to take
+/// focus, and stops the app from ever being activated. For benchmark builds that run
+/// beside the terminal someone is working in. Must be called before the app is built.
+#[cfg(feature = "bench_window")]
+pub fn set_bench_hidden(window_width: f64, window_height: f64) {
+    unsafe extern "C" {
+        fn warp_set_bench_hidden(hidden: std::ffi::c_int, width: f64, height: f64);
+    }
+    // SAFETY: sets plain globals that nothing has read yet.
+    unsafe { warp_set_bench_hidden(1, window_width, window_height) }
 }

@@ -31,6 +31,12 @@ schema_gen = ["warpui_core/schema_gen"]
 settings_value = ["warpui_core/settings_value"]
 # Enables utilities for testing.
 test-util = ["warpui_core/test-util"]
+# See warpui_core's latency_trace feature. Also reports when each frame reaches the display.
+latency_trace = ["warpui_core/latency_trace"]
+# Lets a benchmark build run with a window that is never shown, never takes focus and
+# never activates the app; see `platform::mac::set_bench_hidden`. Never part of a
+# shipping build.
+bench_window = []
 experimental-wgpu-renderer = ["dep:wgpu", "dep:bytemuck", "dep:version-compare"]
 
 [dependencies]

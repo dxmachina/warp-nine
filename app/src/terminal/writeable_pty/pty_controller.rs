@@ -696,6 +696,10 @@ impl<T: EventLoopSender> PtyController<T> {
                 });
         }
 
+        warpui::latency::mark_with(
+            warpui::latency::Stage::PtyQueued,
+            bytes_to_write.len() as u64,
+        );
         self.send_message_to_event_loop(Message::Input(bytes_to_write), ctx);
         true
     }

@@ -3566,6 +3566,15 @@ impl AppContext {
         if !matches!(event, Event::MouseMoved { .. }) {
             App::record_input();
         }
+        match &event {
+            Event::KeyDown { .. } => {
+                crate::latency::mark_with(crate::latency::Stage::InputEvent, 0)
+            }
+            Event::TypedCharacters { .. } => {
+                crate::latency::mark_with(crate::latency::Stage::InputEvent, 1)
+            }
+            _ => {}
+        }
 
         let mut keystroke_handled = false;
         if self.key_bindings_enabled(window_id) {

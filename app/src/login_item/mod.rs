@@ -34,7 +34,7 @@ pub fn maybe_register_app_as_login_item(ctx: &mut AppContext) {
         log::debug!("Not registering as a login item in integration tests");
         return;
     }
-    if !ChannelState::is_release_bundle() {
+    if !ChannelState::is_release_bundle() || cfg!(feature = "bench") {
         log::debug!("Not a release bundle, skipping login-item registration");
         return;
     }

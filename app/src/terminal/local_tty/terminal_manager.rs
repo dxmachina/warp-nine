@@ -490,6 +490,7 @@ fn on_shell_determined<S: TerminalSurface>(
     }
 
     log::debug!("Using shell starter source {shell_starter_source:?}");
+    warpui::latency::label("shell determined");
     let bg_executor = ctx.background_executor();
     let auth_state = AuthStateProvider::as_ref(ctx).get();
 
@@ -612,6 +613,7 @@ fn on_shell_determined<S: TerminalSurface>(
         }
     };
 
+    warpui::latency::label("pty created");
     #[cfg(feature = "integration_tests")]
     let pid = pty.get_pid();
     #[cfg(unix)]

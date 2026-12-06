@@ -4389,6 +4389,7 @@ impl TerminalView {
     /// This function is invoked every time there is some form of view event
     /// such as a state change or terminal wakeup to update the view context.
     fn handle_terminal_wakeup(&mut self, _: (), ctx: &mut ViewContext<Self>) {
+        warpui::latency::mark(warpui::latency::Stage::Wakeup);
         let is_find_bar_open = self.find_model.as_ref(ctx).is_find_bar_open();
         // If find bar is active, we update the matches for the last/active block or the alt screen.
         if is_find_bar_open {
@@ -6820,6 +6821,7 @@ impl TerminalView {
         }
 
         self.refresh_warp_prompt(ctx);
+        warpui::latency::note(warpui::latency::Note::Bootstrapped);
         ctx.emit(Event::SessionBootstrapped);
     }
 

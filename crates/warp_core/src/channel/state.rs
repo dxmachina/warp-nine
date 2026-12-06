@@ -146,7 +146,11 @@ impl ChannelState {
     /// This is a debugging tool for isolating development instances of Warp, and is not
     /// supported in release builds.
     pub fn data_profile() -> Option<String> {
-        if cfg!(debug_assertions) {
+        if cfg!(feature = "bench") {
+            // A benchmark build always has a profile, so that nothing it writes can
+            // land in the directories of the app it is run beside.
+            Some(std::env::var("WARP_DATA_PROFILE").unwrap_or_else(|_| "bench".to_owned()))
+        } else if cfg!(debug_assertions) {
             std::env::var("WARP_DATA_PROFILE").ok()
         } else {
             None

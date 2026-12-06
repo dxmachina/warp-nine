@@ -1200,6 +1200,7 @@ impl platform::WindowContext for WindowState {
     }
 
     fn request_redraw(&self) {
+        warpui_core::latency::mark(warpui_core::latency::Stage::RedrawRequested);
         let _ = self.next_scene.borrow_mut().take();
         // `setNeedsDisplayAsync` is a custom WarpWindow selector.
         // SAFETY: messaging a valid window.
@@ -1408,6 +1409,7 @@ extern "C-unwind" fn warp_update_layer(this: &Object) {
 
     unsafe {
         let window = get_window_state(this);
+        super::latency::begin_frame();
 
         let scene = {
             if window.next_scene.borrow().is_none() {
@@ -1418,6 +1420,7 @@ extern "C-unwind" fn warp_update_layer(this: &Object) {
                     .for_window(&Window(window.clone()))
                     .build_scene(window.as_ref());
                 *window.next_scene.borrow_mut() = Some(scene);
+                super::latency::frame_stage(warpui_core::latency::Stage::SceneBuilt);
             }
 
             let Some(scene) = window.next_scene.borrow().clone() else {
@@ -1450,6 +1453,7 @@ extern "C-unwind" fn warp_update_layer(this: &Object) {
         app::callback_dispatcher().with_mutable_app_context(|ctx| {
             renderer.render(&scene, window.as_ref(), ctx.font_cache());
         });
+        super::latency::frame_stage(warpui_core::latency::Stage::FrameCommitted);
 
         app::callback_dispatcher()
             .for_window(&Window(window.clone()))

@@ -164,8 +164,15 @@ fn compile_objc_lib() {
         println!("cargo:rustc-link-search={path}");
     }
 
-    cc::Build::new()
-        .file("src/platform/mac/objc/app.m")
+    println!("cargo:rerun-if-changed=src/platform/mac/objc/bench.h");
+    let mut objc = cc::Build::new();
+    if env::var_os("CARGO_FEATURE_LATENCY_TRACE").is_some() {
+        objc.define("WARP_LATENCY_TRACE", None);
+    }
+    if env::var_os("CARGO_FEATURE_BENCH_WINDOW").is_some() {
+        objc.define("WARP_BENCH", None);
+    }
+    objc.file("src/platform/mac/objc/app.m")
         .file("src/platform/mac/objc/host_view.m")
         .file("src/platform/mac/objc/hotkey.m")
         .file("src/platform/mac/objc/reachability.m")

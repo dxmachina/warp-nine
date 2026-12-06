@@ -1388,6 +1388,7 @@ impl Block {
             BlockState::Static => BlockState::Static,
             _ => BlockState::DoneWithNoExecution,
         };
+        warpui::latency::note(warpui::latency::Note::BlockFinished);
         log::info!("Block finished with new state {:?}", self.state);
 
         self.block_banner = None;

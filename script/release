@@ -10,6 +10,12 @@
 #   script/release --arch ARCH        aarch64 (default), x86_64, or both
 #   script/release --profile NAME     notarytool profile (default $NOTARY_PROFILE_NAME
 #                                     or "Sebastian Katz")
+#   script/release --launch-app       smoke test by opening the app for 15 seconds
+#
+# The smoke test normally runs the built binary in its command-line mode, which prints
+# its usage and exits. `--launch-app` opens the app proper instead, and that is the
+# same app as an installed WarpNine: it restores the saved session, writes to the same
+# database and log, and takes the keyboard. Only use it when no WarpNine is running.
 #
 # Three things this does that `script/bundle` does not:
 #
@@ -47,6 +53,7 @@ cd "$WORKSPACE_ROOT_DIR"
 PROFILE="${NOTARY_PROFILE_NAME:-Sebastian Katz}"
 SIGNED_ONLY=false
 VERIFY_FIRST=false
+LAUNCH_APP=false
 ARCHES=(aarch64)
 
 while [[ $# -gt 0 ]]; do
@@ -54,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --signed-only)  SIGNED_ONLY=true; shift ;;
     --verify-first) VERIFY_FIRST=true; shift ;;
     --profile)      PROFILE="$2"; shift 2 ;;
+    --launch-app)   LAUNCH_APP=true; shift ;;
     --arch)
       case "${2:-}" in
         aarch64|x86_64) ARCHES=("$2") ;;
@@ -61,7 +69,7 @@ while [[ $# -gt 0 ]]; do
         *) echo "--arch must be aarch64, x86_64, or both; got '${2:-}'" >&2; exit 2 ;;
       esac
       shift 2 ;;
-    -h|--help)      sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)      sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)              echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -269,6 +277,23 @@ for ARCH in "${ARCHES[@]}"; do
   # An x86_64 binary launched on Apple Silicon is translated by Rosetta, which the
   # preflight already confirmed is present. No `arch -x86_64` wrapper is needed:
   # the kernel picks the translator from the Mach-O header.
+  if [[ "$LAUNCH_APP" == "false" ]]; then
+    # The binary's command-line mode: it loads, links, parses its arguments, prints
+    # its usage and exits, without a window and without touching the session
+    # database or the log.
+    if WARP_CLI_MODE=1 "$SMOKE/WarpNine.app/Contents/MacOS/warp-nine" --help \
+      > "$SMOKE/out.log" 2> "$SMOKE/err.log" && grep -q "^Usage:" "$SMOKE/out.log"; then
+      echo "Printed its usage and exited cleanly. The app itself was not opened."
+    else
+      echo "The binary did not print its usage. stdout, then stderr:" >&2
+      head -20 "$SMOKE/out.log" >&2
+      head -40 "$SMOKE/err.log" >&2
+      rm -rf "$SMOKE"
+      exit 1
+    fi
+    rm -rf "$SMOKE"
+    continue
+  fi
   "$SMOKE/WarpNine.app/Contents/MacOS/warp-nine" > "$SMOKE/out.log" 2> "$SMOKE/err.log" &
   SMOKE_PID=$!
   sleep 15

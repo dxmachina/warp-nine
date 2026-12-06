@@ -1449,7 +1449,6 @@ pub struct Input {
 
     hoverable_handle: MouseStateHandle,
 
-
     /// Cached hint text to ensure it remains stable during shell initialization hooks
     cached_agent_mode_hint_text: Option<&'static str>,
 

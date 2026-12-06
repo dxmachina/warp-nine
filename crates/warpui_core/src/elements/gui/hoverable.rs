@@ -559,7 +559,9 @@ impl Hoverable {
             is_synthetic,
         );
         if was_synthetic && is_synthetic {
-            log::warn!(
+            // LOCAL FORK: was a warning. It is the expected outcome of the pointer resting
+            // over a hoverable element while the window redraws, and was a tenth of the log.
+            log::debug!(
                 "Not handling MouseMoved event in Hoverable due to back-to-back synthetic events."
             );
             return false;

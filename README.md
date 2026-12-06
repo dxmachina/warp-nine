@@ -33,8 +33,8 @@ Warp's terminal: blocks and the block list, themes, Warpify shell integration, l
 completions (496 command specs), workflows, keybindings, settings, the code editor
 without syntax highlighting, and secret detection in terminal output.
 
-Sign-in, the agent, Warp Drive, shared sessions, settings sync, notifications, and
-onboarding are deleted rather than disabled.
+Sign-in, the agent, Warp Drive, shared sessions, the SSH remote server, settings
+sync, notifications, and onboarding are deleted rather than disabled.
 
 ## Limitations
 
@@ -149,6 +149,7 @@ regexes for a command allowlist left over from the agent's settings.
 | | LOC | |
 |---|---|---|
 | The agent | ~220K | `app/src/ai` and the `ai`, `mcp`, `computer_use`, `input_classifier` crates, plus its settings pages, menu entries, toasts, account menu, and notification inbox |
+| The SSH remote server | ~28.9K | `crates/remote_server` and `app/src/remote_server`: the helper binary installed on an SSH host from `app.warp.dev/download/cli`, its proxy and daemon launch modes, the install prompt and its setting, and the remote file tree, buffers, code review, global search and codebase index built on it |
 | The cloud object write path | ~20.6K | the sync queue, live GraphQL mutations, thirteen `UpdateManager` methods |
 | Shared sessions | ~19.1K | the collaborative terminal: `wss://sessions.app.warp.dev`, Reader / Executor / Full roles, CRDT-shared input, the `warp://shared_session/{id}` URI host |
 | The onboarding crate | ~16.9K | guided tutorial, callout view, keybinding builder, HOA flow, Oz and OpenWarp launch modals |
@@ -168,22 +169,19 @@ by three separate mechanisms while still being a default feature.
 
 ## What remains
 
-`remote_server` (~20.6K LOC) is the last large subsystem that contacts Warp's
-infrastructure. It installs and runs a Warp-built helper on an SSH host so that
-blocks and Warpify work remotely; removing it would reduce SSH to the wrapper-only
-warpification path, which stays. A partial removal exists as an uncommitted patch,
-with 74 unresolved-module errors across 24 files left. All are `E0432` or `E0433`,
-so they are mechanical, but each site needs a decision about the code that used the
-import.
+SSH sessions use the wrapper-only warpification path. The types that carried a
+remote location stay: `LocalOrRemotePath::Remote` is still matched in 19 files (the
+file tree, working directories, code review, global search), but a session no
+longer has a host id to build one from.
 
 Notebooks cannot be separated. `app/src/notebooks/editor` is 14,340 of the
 subsystem's 21,638 lines and is the application's rich-text editor, imported across
 `code_review/` and `code/editor/`, so removing notebooks would take the in-app git
 diff review with it.
 
-`warp_server_client` (3,022 lines) and `warp_server_auth` (1,391) stay. They were
-named as part of the cloud-object excision but are not gated on it: they back
-`remote_server`, API key management, and crash reporting.
+`warp_server_client` (3,009 lines) and `warp_server_auth` (1,344) stay. They were
+named as part of the cloud-object excision but are not gated on it: they back API
+key management and crash reporting.
 
 [`EXCISION_MANIFEST.md`](EXCISION_MANIFEST.md) records what each pass removed and
 what it broke. `script/fork_separability` predicts removal cascades, but its

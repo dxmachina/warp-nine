@@ -719,10 +719,10 @@ impl CodeReviewView {
         &self.diff_state_model
     }
 
-    /// The session this review is being shown in, when available. Supplied
-    /// per-call as the preferred dispatch session for remote `GetDiffState`
-    /// RPCs so the request rides the connection that's actually showing the
-    /// review; `None` falls back to any connected session for the host.
+    /// The session this review is being shown in, when available.
+    ///
+    /// LOCAL FORK: this picked the connection a remote diff request was sent over.
+    /// `DiffStateModel` still takes it and ignores it.
     fn preferred_review_session(&self, ctx: &ViewContext<Self>) -> Option<SessionId> {
         self.focused_terminal(ctx)
             .and_then(|tv| tv.as_ref(ctx).active_block_session_id())
@@ -2336,11 +2336,6 @@ impl CodeReviewView {
                 }
                 ctx.notify();
             }
-            DiffStateModelEvent::ConnectionLost => {
-                // Don't clear loaded state — keep stale diffs visible
-                // so the user can still see what they were looking at.
-                ctx.notify();
-            }
             DiffStateModelEvent::BranchesReceived(branches) => {
                 if let Some(repo) = self.active_repo.as_mut() {
                     let branch_count = branches.len();
@@ -2479,12 +2474,6 @@ impl CodeReviewView {
                     repo.state = CodeReviewViewState::Error(err);
                 }
                 ctx.notify();
-                return;
-            }
-            DiffState::Disconnected => {
-                // Disconnected state is handled via the ConnectionLost event
-                // path, which preserves stale diffs. If invalidate_all is
-                // called while disconnected (e.g. from a stale push), ignore.
                 return;
             }
             DiffState::Loaded => (),
@@ -2961,9 +2950,7 @@ impl CodeReviewView {
             let is_wsl = session.as_ref().map(|s| s.is_wsl()).unwrap_or(false);
 
             let enablement = if is_remote {
-                CodingPanelEnablementState::RemoteSession {
-                    has_remote_server: false,
-                }
+                CodingPanelEnablementState::RemoteSession
             } else if is_wsl {
                 CodingPanelEnablementState::UnsupportedSession
             } else {
@@ -2992,7 +2979,7 @@ impl CodeReviewView {
         let open_repo_button = || Some(ChildView::new(&self.open_repository_button).finish());
         match self.session_env(app) {
             Some(GitSessionState {
-                enablement: CodingPanelEnablementState::RemoteSession { .. },
+                enablement: CodingPanelEnablementState::RemoteSession,
             }) => {
                 // No "Open repository" CTA when the session is remote — the
                 // button navigates to a local folder, which is not meaningful

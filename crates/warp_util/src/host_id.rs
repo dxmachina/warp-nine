@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 /// Opaque identifier for a remote host.
 ///
-/// Returned by the server in `InitializeResponse`. Used by
-/// `RemoteServerManager` and downstream features to deduplicate
-/// host-scoped models (e.g. `RepoMetadataModel`) across sessions.
+/// LOCAL FORK: the remote server returned this in its `InitializeResponse`, and the
+/// app used it to deduplicate host-scoped models across sessions. Nothing constructs
+/// one outside tests now; the remote path types still carry it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HostId(String);
 

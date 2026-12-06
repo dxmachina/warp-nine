@@ -15,19 +15,17 @@ pub(crate) mod icon_with_status;
 pub(crate) mod item_highlight;
 // LOCAL FORK: `json_tree` (+ `json_tree_tests`) removed. It was the agent's MCP
 // tool-output viewer (spec APP-2527) and had no consumer outside its own tests.
+pub mod inline_action;
 pub(crate) mod menu_button;
 pub(crate) mod red_notification_dot;
 pub(crate) mod render_file_search_row;
 pub mod tab_selector;
 // LOCAL FORK: rescued from ai/blocklist/block/. It is a generic keyboard-
-// navigable button strip with no agent dependencies, used by the SSH server
-// picker and the init-project and init-environment views, all of which stay.
+// navigable button strip with no agent dependencies, used by the init-project
+// and init-environment views, which stay. The SSH server picker also used it,
+// with a "Recommended" badge from `numbered_button`; both went with the remote
+// server.
 pub mod keyboard_navigable_buttons;
-// LOCAL FORK: rescued from ai/blocklist/block/ alongside
-// `keyboard_navigable_buttons`, which renders its "Recommended" badge. Only the
-// badge survives; the numbered option buttons went out with the agent.
-pub mod inline_action;
-mod numbered_button;
 // LOCAL FORK: rescued from ai/blocklist/block/. Generic toggle list widget,
 // no agent dependencies; the LSP server selector is built on it.
 pub mod toggleable_items;

@@ -65,9 +65,8 @@ pub enum PersistenceScope {
     /// version skew can never migrate a shared database out from under the
     /// older binary. Cloud sync is the cross-front-end sharing mechanism.
     Tui,
-    RemoteServerDaemon {
-        identity_key: String,
-    },
+    // LOCAL FORK: PersistenceScope::RemoteServerDaemon gave each remote server daemon
+    // its own database, keyed by identity.
 }
 
 /// Which subsets of [`PersistedData`] a launch mode actually consumes.
@@ -84,8 +83,8 @@ pub enum PersistedDataScope {
     /// agent/conversation state, but no GUI session restoration, user profiles,
     /// or pending object actions.
     TuiFrontend,
-    /// The remote server daemon: only codebase index metadata.
-    CodebaseIndicesOnly,
+    // LOCAL FORK: PersistedDataScope::CodebaseIndicesOnly was the remote server
+    // daemon's read, which loaded codebase index metadata and nothing else.
 }
 
 impl PersistedDataScope {
@@ -247,7 +246,7 @@ impl SingletonEntity for PersistenceWriter {}
 /// For now, to address the global scoping here, we clear all persisted data on logout.
 pub struct PersistedData {
     /// Session restoration data. `None` when the launch mode's
-    /// [`PersistedDataScope`] excludes it entirely (the daemon).
+    /// [`PersistedDataScope`] excludes it entirely.
     pub app_state: Option<AppState>,
 
     /// Shareable objects.

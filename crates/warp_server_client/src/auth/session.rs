@@ -26,11 +26,8 @@ pub enum AuthEvent {
     NeedsReauth,
     /// The user's account has been disabled.
     UserAccountDisabled,
-    /// The current bearer token was refreshed.
-    AccessTokenRefreshed {
-        #[cfg_attr(target_family = "wasm", allow(dead_code))]
-        token: String,
-    },
+    // LOCAL FORK: AccessTokenRefreshed carried a refreshed bearer token to the remote
+    // server manager, which forwarded it to connected daemons. Nothing else read it.
     /// An Identity-Aware Proxy challenge was received.
     IapChallengeReceived,
 }
@@ -41,10 +38,6 @@ impl fmt::Debug for AuthEvent {
             Self::StagingAccessBlocked => f.write_str("StagingAccessBlocked"),
             Self::NeedsReauth => f.write_str("NeedsReauth"),
             Self::UserAccountDisabled => f.write_str("UserAccountDisabled"),
-            Self::AccessTokenRefreshed { .. } => f
-                .debug_struct("AccessTokenRefreshed")
-                .field("token", &"<redacted>")
-                .finish(),
             Self::IapChallengeReceived => f.write_str("IapChallengeReceived"),
         }
     }
@@ -118,12 +111,6 @@ impl AuthSession {
                     let new_firebase_token_info = result?;
                     self.auth_state
                         .update_firebase_tokens(new_firebase_token_info.clone());
-                    let _ = self
-                        .event_sender
-                        .send(AuthEvent::AccessTokenRefreshed {
-                            token: new_firebase_token_info.id_token.clone(),
-                        })
-                        .await;
                     Ok(AuthToken::Firebase(new_firebase_token_info.id_token))
                 } else {
                     Ok(AuthToken::Firebase(auth_tokens.id_token))

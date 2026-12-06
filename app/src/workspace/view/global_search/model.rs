@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -7,18 +6,12 @@ use futures::StreamExt as _;
 use instant::Instant;
 use num_traits::SaturatingSub;
 use regex::escape;
-use remote_server::HostId;
-use remote_server::manager::{HostRequestError, RemoteServerManager, RipgrepSearchParams};
-use remote_server::proto::RipgrepSearchSuccess;
-use remote_server::protocol::RequestId;
 use string_offset::ByteOffset;
 use warp_errors::report_error;
 use warp_ripgrep::search::{Match as RipgrepMatch, Submatch};
 use warp_util::local_or_remote_path::LocalOrRemotePath;
-use warp_util::remote_path::RemotePath;
-use warp_util::standardized_path::StandardizedPath;
 use warpui::r#async::SpawnedFutureHandle;
-use warpui::{Entity, ModelContext, ModelSpawner, SingletonEntity};
+use warpui::{Entity, ModelContext, ModelSpawner};
 
 use crate::workspace::view::global_search::view::GlobalSearchEvent;
 use crate::workspace::view::global_search::{GlobalSearchMatch, SearchConfig};
@@ -27,43 +20,25 @@ const START_BATCH_AFTER_COUNT: usize = 50;
 const MAX_BATCH_SIZE: usize = 512;
 const MAX_BATCH_AGE_MS: u64 = 4000;
 
-/// Client-requested cap on remote matches per host. The daemon clamps this
-/// to its own server-side cap; both bound the single-frame response size.
-const REMOTE_MAX_MATCH_COUNT: u32 = 5_000;
-
-/// Aggregate state for one logical search across all of its sources
-/// (one local ripgrep run plus one remote request per searched host).
+/// Aggregate state for one logical search across all of its sources.
+///
+/// LOCAL FORK: a search had one remote source per searched host, each a ripgrep
+/// request to that host's remote server. The local ripgrep run is the only source now.
 struct ActiveSearch {
     search_id: u32,
     remaining_sources: usize,
     completed_sources: usize,
-    local_source_failed: bool,
-    remote_source_failures: usize,
     total_match_count: usize,
-    /// True when any remote source hit the server-side match cap.
-    capped: bool,
 }
 
-#[derive(Clone, Copy)]
-enum SearchSource {
-    Local,
-    Remote,
-}
-
-/// Result of one search source (the local ripgrep run, or one remote
-/// host's request) that ran to completion.
+/// Result of one search source that ran to completion.
 struct SourceResult {
     match_count: usize,
-    capped: bool,
 }
 
 pub struct GlobalSearch {
-    /// Spawned local/remote search tasks for the current search.
+    /// Spawned search tasks for the current search.
     search_handles: Vec<SpawnedFutureHandle>,
-    /// Request ids of remote searches started for the current search, so
-    /// they can be aborted daemon-side when the query changes. May contain
-    /// ids of already-resolved requests; aborting those is a no-op.
-    in_flight_remote_requests: Vec<RequestId>,
     /// Aggregate completion state for the current search.
     active_search: Option<ActiveSearch>,
     // track the search ID so that we only show results for the current search
@@ -96,29 +71,18 @@ impl GlobalSearch {
     pub fn new() -> Self {
         GlobalSearch {
             search_handles: Vec::new(),
-            in_flight_remote_requests: Vec::new(),
             active_search: None,
             next_search_id: 1,
         }
     }
 
-    pub fn abort_search(&mut self, ctx: &mut ModelContext<Self>) {
+    // LOCAL FORK: `_ctx` reached the remote server manager to cancel in-flight remote
+    // searches. Kept in the signature so the call sites and the wasm twin are unchanged.
+    pub fn abort_search(&mut self, _ctx: &mut ModelContext<Self>) {
         for handle in self.search_handles.drain(..) {
             handle.abort();
         }
         self.active_search = None;
-
-        // Cancel in-flight remote searches daemon-side as well: queries
-        // change on every debounced edit, so without this the daemon piles
-        // up wasted ripgrep runs.
-        let request_ids = std::mem::take(&mut self.in_flight_remote_requests);
-        if !request_ids.is_empty() {
-            RemoteServerManager::handle(ctx).update(ctx, |manager, _| {
-                for request_id in &request_ids {
-                    manager.abort_host_request(request_id);
-                }
-            });
-        }
     }
 
     pub fn run_search(
@@ -144,35 +108,21 @@ impl GlobalSearch {
         let ignore_case = !search_config.use_case_sensitivity;
         let multiline = effective_pattern.contains('\n');
 
-        // Split roots into the local filesystem source and one remote
-        // source per host.
-        let mut local_roots: Vec<PathBuf> = Vec::new();
-        let mut remote_roots: HashMap<HostId, Vec<StandardizedPath>> = HashMap::new();
-        for root in roots {
-            match root {
-                LocalOrRemotePath::Local(path) => local_roots.push(path),
-                LocalOrRemotePath::Remote(remote) => {
-                    remote_roots
-                        .entry(remote.host_id)
-                        .or_default()
-                        .push(remote.path);
-                }
-            }
-        }
+        // Only local roots are searched. A remote root has no source.
+        let local_roots: Vec<PathBuf> = roots
+            .into_iter()
+            .filter_map(|root| match root {
+                LocalOrRemotePath::Local(path) => Some(path),
+                LocalOrRemotePath::Remote(_) => None,
+            })
+            .collect();
 
-        let remote_host_count = remote_roots.len();
-        ctx.emit(GlobalSearchEvent::Started {
-            search_id,
-            remote_host_count,
-        });
-        let source_count = usize::from(!local_roots.is_empty()) + remote_roots.len();
+        ctx.emit(GlobalSearchEvent::Started { search_id });
+        let source_count = usize::from(!local_roots.is_empty());
         if source_count == 0 {
             ctx.emit(GlobalSearchEvent::Completed {
                 search_id,
                 total_match_count: 0,
-                capped: false,
-                local_source_failed: false,
-                remote_source_failures: 0,
             });
             return;
         }
@@ -181,33 +131,17 @@ impl GlobalSearch {
             search_id,
             remaining_sources: source_count,
             completed_sources: 0,
-            local_source_failed: false,
-            remote_source_failures: 0,
             total_match_count: 0,
-            capped: false,
         });
 
-        if !local_roots.is_empty() {
-            self.spawn_local_search(
-                search_id,
-                effective_pattern.clone(),
-                local_roots,
-                ignore_case,
-                multiline,
-                ctx,
-            );
-        }
-
-        for (host_id, paths) in remote_roots {
-            let params = RipgrepSearchParams {
-                pattern: effective_pattern.clone(),
-                roots: paths,
-                ignore_case,
-                multiline,
-                max_matches: REMOTE_MAX_MATCH_COUNT,
-            };
-            self.spawn_remote_search(search_id, host_id, params, ctx);
-        }
+        self.spawn_local_search(
+            search_id,
+            effective_pattern,
+            local_roots,
+            ignore_case,
+            multiline,
+            ctx,
+        );
     }
 
     fn spawn_local_search(
@@ -222,7 +156,6 @@ impl GlobalSearch {
         let spawner = ctx.spawner();
         self.spawn_source(
             search_id,
-            SearchSource::Local,
             async move {
                 let result = Self::run_warp_ripgrep_cli(
                     search_id,
@@ -234,10 +167,7 @@ impl GlobalSearch {
                 )
                 .await;
                 match result {
-                    Ok(match_count) => Some(SourceResult {
-                        match_count,
-                        capped: false,
-                    }),
+                    Ok(match_count) => Some(SourceResult { match_count }),
                     Err(err) => {
                         report_error!(
                             err.context("GlobalSearch: warp_ripgrep CLI search failed or aborted")
@@ -250,100 +180,19 @@ impl GlobalSearch {
         );
     }
 
-    fn spawn_remote_search(
-        &mut self,
-        search_id: u32,
-        host_id: HostId,
-        params: RipgrepSearchParams,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let pending = RemoteServerManager::handle(ctx).update(ctx, |manager, _| {
-            manager.start_ripgrep_search(&host_id, params)
-        });
-        self.in_flight_remote_requests
-            .push(pending.request_id().clone());
-        let spawner = ctx.spawner();
-        self.spawn_source(
-            search_id,
-            SearchSource::Remote,
-            async move {
-                match pending.result().await {
-                    Ok(success) => {
-                        let capped = success.capped;
-                        let mut items = Self::remote_matches_to_global(&host_id, success);
-                        let match_count = items.len();
-                        flush_batch(&spawner, search_id, &mut items).await;
-                        Some(SourceResult {
-                            match_count,
-                            capped,
-                        })
-                    }
-                    // An abort is initiated by a newer search (or a reset),
-                    // which already replaced the aggregate state; the stale
-                    // search-id guard drops this outcome regardless.
-                    Err(HostRequestError::Aborted) => None,
-                    Err(err) => {
-                        log::warn!("GlobalSearch: remote search failed for host {host_id}: {err}");
-                        None
-                    }
-                }
-            },
-            ctx,
-        );
-    }
-
-    /// Spawns one search source (the local ripgrep run, or one remote
-    /// host's request) and routes its outcome into the shared completion
-    /// accounting. Sources emit their matches via `Progress`/`ProgressBatch`
-    /// while running and log their own failures.
+    /// Spawns one search source and routes its outcome into the shared
+    /// completion accounting. Sources emit their matches via
+    /// `Progress`/`ProgressBatch` while running and log their own failures.
     fn spawn_source(
         &mut self,
         search_id: u32,
-        source_kind: SearchSource,
         source: impl Future<Output = Option<SourceResult>> + Send + 'static,
         ctx: &mut ModelContext<Self>,
     ) {
         let task = ctx.spawn(source, move |me, outcome, ctx| {
-            me.handle_source_completed(search_id, source_kind, outcome, ctx);
+            me.handle_source_completed(search_id, outcome, ctx);
         });
         self.search_handles.push(task);
-    }
-
-    /// Converts a remote search response into per-submatch result rows,
-    /// attaching the originating host to each match location.
-    fn remote_matches_to_global(
-        host_id: &HostId,
-        success: RipgrepSearchSuccess,
-    ) -> Vec<GlobalSearchMatch> {
-        success
-            .matches
-            .into_iter()
-            .filter_map(|m| {
-                let path = match StandardizedPath::try_new(&m.file_path) {
-                    Ok(path) => path,
-                    Err(err) => {
-                        log::warn!("GlobalSearch: dropping remote match with invalid path: {err}");
-                        return None;
-                    }
-                };
-                let submatches = m
-                    .submatches
-                    .into_iter()
-                    .map(|s| Submatch {
-                        byte_start: ByteOffset::from(s.byte_start as usize),
-                        byte_end: ByteOffset::from(s.byte_end as usize),
-                    })
-                    .collect();
-                Some(GlobalSearchMatch {
-                    location: LocalOrRemotePath::Remote(RemotePath::new(host_id.clone(), path)),
-                    line_number: m.line_number,
-                    column_num: None,
-                    line_text: m.line_text,
-                    submatches,
-                })
-            })
-            .flat_map(Self::expand_submatches)
-            .collect()
     }
 
     /// Records the completion of one search source (`None` when the source
@@ -352,7 +201,6 @@ impl GlobalSearch {
     fn handle_source_completed(
         &mut self,
         search_id: u32,
-        source_kind: SearchSource,
         outcome: Option<SourceResult>,
         ctx: &mut ModelContext<Self>,
     ) {
@@ -363,19 +211,9 @@ impl GlobalSearch {
             return;
         }
 
-        match outcome {
-            Some(SourceResult {
-                match_count,
-                capped,
-            }) => {
-                active.completed_sources += 1;
-                active.total_match_count += match_count;
-                active.capped |= capped;
-            }
-            None => match source_kind {
-                SearchSource::Local => active.local_source_failed = true,
-                SearchSource::Remote => active.remote_source_failures += 1,
-            },
+        if let Some(SourceResult { match_count }) = outcome {
+            active.completed_sources += 1;
+            active.total_match_count += match_count;
         }
 
         active.remaining_sources = active.remaining_sources.saturating_sub(1);
@@ -396,9 +234,6 @@ impl GlobalSearch {
             ctx.emit(GlobalSearchEvent::Completed {
                 search_id,
                 total_match_count: active.total_match_count,
-                capped: active.capped,
-                local_source_failed: active.local_source_failed,
-                remote_source_failures: active.remote_source_failures,
             });
         }
     }

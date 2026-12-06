@@ -357,7 +357,7 @@ impl<T: EventLoopSender> PtyController<T> {
     }
 
     /// Writes a set of bytes to the PTY to begin bootstrapping a shell.
-    pub(super) fn initialize_shell(
+    fn initialize_shell(
         &mut self,
         pending_session_info: &SessionInfo,
         ctx: &mut ModelContext<Self>,

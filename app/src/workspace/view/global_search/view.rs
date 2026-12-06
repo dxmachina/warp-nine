@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_channel::Sender;
 use instant::Instant;
 use pathfinder_geometry::vector::vec2f;
-use remote_server::HostId;
 use string_offset::{ByteOffset, CharCounter};
+use warp_core::HostId;
 use warp_core::r#async::debounce;
 use warp_core::ui::Icon;
 use warp_core::ui::appearance::Appearance;
@@ -111,7 +111,6 @@ pub enum GlobalSearchAction {
 pub enum GlobalSearchEvent {
     Started {
         search_id: u32,
-        remote_host_count: usize,
     },
     Progress {
         search_id: u32,
@@ -121,17 +120,11 @@ pub enum GlobalSearchEvent {
         search_id: u32,
         items: Vec<GlobalSearchMatch>,
     },
+    // LOCAL FORK: `Started` carried the number of remote hosts searched, and `Completed`
+    // carried the remote match cap and per-source failure counts.
     Completed {
         search_id: u32,
         total_match_count: usize,
-        /// True when a remote source hit the server-side match cap.
-        capped: bool,
-        /// Whether the local search source failed while another source
-        /// completed. Results from the surviving sources remain valid.
-        local_source_failed: bool,
-        /// Number of remote host search sources that failed while another
-        /// source completed. Results from the surviving sources remain valid.
-        remote_source_failures: usize,
     },
     Failed {
         search_id: u32,
@@ -331,7 +324,6 @@ pub struct GlobalSearchView {
     last_error: Option<String>,
     /// When the current search started, for completion telemetry.
     search_started_at: Option<Instant>,
-    active_search_remote_host_count: usize,
     scroll_state: ScrollStateHandle,
     uniform_list_state: UniformListState,
     handle: WeakViewHandle<GlobalSearchView>,
@@ -708,7 +700,6 @@ impl GlobalSearchView {
             capped_matches: false,
             last_error: None,
             search_started_at: None,
-            active_search_remote_host_count: 0,
             scroll_state: ScrollStateHandle::default(),
             uniform_list_state: UniformListState::new(),
             handle,
@@ -930,13 +921,9 @@ impl GlobalSearchView {
 
     fn handle_find_model_event(&mut self, event: &GlobalSearchEvent, ctx: &mut ViewContext<Self>) {
         match event {
-            GlobalSearchEvent::Started {
-                search_id,
-                remote_host_count,
-            } => {
+            GlobalSearchEvent::Started { search_id } => {
                 self.current_search_id = Some(*search_id);
                 self.search_started_at = Some(Instant::now());
-                self.active_search_remote_host_count = *remote_host_count;
 
                 self.is_search_in_progress = true;
                 self.reset_search_state(false);
@@ -967,9 +954,6 @@ impl GlobalSearchView {
             GlobalSearchEvent::Completed {
                 search_id,
                 total_match_count,
-                capped,
-                local_source_failed: _,
-                remote_source_failures: _,
             } => {
                 if Some(*search_id) != self.current_search_id {
                     return;
@@ -977,7 +961,6 @@ impl GlobalSearchView {
 
                 self.is_search_in_progress = false;
                 self.total_match_count = *total_match_count;
-                self.capped_matches |= capped;
 
                 // LOCAL FORK: the completion telemetry event went; the timer is still
                 // cleared so a later completion does not reuse a stale start time.
@@ -2052,12 +2035,10 @@ impl View for GlobalSearchView {
             CodingPanelEnablementState::PendingRemoteSession => {
                 return self.render_remote_loading_state(app);
             }
-            CodingPanelEnablementState::RemoteSession { has_remote_server } => {
-                // Remote-server sessions can search via the daemon; sessions
-                // without one (tmux / subshell SSH) stay unavailable.
-                if !has_remote_server {
-                    return self.render_remote_state(app);
-                }
+            CodingPanelEnablementState::RemoteSession => {
+                // LOCAL FORK: a session with a remote server could search through its
+                // daemon. Without one, search is unavailable in every SSH session.
+                return self.render_remote_state(app);
             }
             CodingPanelEnablementState::UnsupportedSession => {
                 return self.render_unsupported_session_state(app);

@@ -1592,3 +1592,257 @@ Local-run note: `app/build.rs` places `conpty.dll`, the DXC DLLs, and
 installer is unaffected (it stages these from `app/assets/windows/{arch}`
 directly); for running out of the target directory, copy them in from
 `app/assets/windows/x64`.
+
+## Tier 5: the remote server (2026-12-05)
+
+28,892 lines of Rust removed and 543 added, across 148 files. 18,591 of the removed
+lines were `crates/remote_server` and `app/src/remote_server`; the other 10,301 were
+call-path code in the terminal view, the session model, the code editor, code review,
+global search and the settings pages. Outside Rust another 2,144 lines went: two
+protobuf schemas, two install scripts, two deploy scripts and a CI job.
+
+The work was two passes. The first made every edit by reading, with no compiler, on
+a machine that was timing a benchmark. The second compiled the result against the
+commit before it. What the second pass ran, what it did not run, and what it
+overturned are under "Verification" below.
+
+### What it was
+
+A second Warp process on the SSH host. For each SSH session opened through the
+wrapper, the client checked the host for a helper binary. If it was missing, an
+install script on the host downloaded the Oz CLI tarball from
+`https://app.warp.dev/download/cli`; if that failed, the client downloaded the
+tarball itself and uploaded it with `scp`. The helper was this same binary, started
+by one of two hidden worker commands: `remote-server-proxy`, a stdio bridge that
+`ssh` ran once per session, and `remote-server-daemon`, a headless instance behind a
+Unix socket with its own launch mode and its own sqlite database.
+
+Client and daemon spoke a protobuf protocol (1,249 lines of `.proto`). It carried
+command execution for completions, the file tree, buffers with a two-sided version
+clock, ripgrep search, diff state and git operations for code review, GitHub PR
+info, and codebase indexing. The client also sent the daemon its bearer token and
+user identity, and re-sent the token on every refresh. This fork is logged out, so
+it had neither to send.
+
+### The flag was on, and `never_install` was narrower than it reads
+
+`SshRemoteServer` sat in `RELEASE_FLAGS`, which `features.rs` applies to every
+release bundle, so every non-Windows build of this fork shipped it enabled. The
+install mode defaulted to "always ask": a wrapper SSH session to a host without the
+helper hid the input and showed an install prompt until it was answered.
+
+`ssh_extension_install_mode = "never_install"` covered only a host with no helper
+at all. From `RemoteServerController::on_binary_check_complete`, before deletion:
+
+- Every wrapper session held its bootstrap script back until a binary check over
+  `ssh` returned, in every mode.
+- A host that already had the current helper was connected to, in every mode.
+- A host with an older helper had it reinstalled from `app.warp.dev` without the
+  prompt, in every mode.
+
+None of this was exercised to confirm it. It is what the code said.
+
+### What came out with it
+
+- `RemoteServerController`, which deferred the SSH bootstrap, and its wiring in the
+  local terminal manager. `InitShell` for a wrapper session now reaches
+  `PtyController` directly, as it did with the flag off.
+- The install prompt, the failed-install banner, the loading footer and its
+  shimmering text (rescued from the agent in an earlier pass for this one caller).
+- `LaunchMode::RemoteServerProxy` and `RemoteServerDaemon`, their worker commands,
+  `ExecutionMode::RemoteServerDaemon`, the daemon's persistence scope and its
+  owner-only database helpers, and a secure storage provider in `warpui_extras`
+  that existed so the daemon never touched a keychain.
+- `RemoteServerCommandExecutor`. SSH sessions keep the ControlMaster and in-band
+  executors.
+- The remote halves of `DiffStateModel`, `GitRepoStatusModel` and `GitHubRepoModel`,
+  the remote and server-local buffer sources in `GlobalBufferModel` with their sync
+  clock, the remote backend of `warp_files`, the remote source in global search,
+  and remote file loading in the file notebook.
+- The codebase index rows on the code settings page. Their local form went with the
+  agent, so the INDEXING row machinery had no caller left and went whole.
+- The "Install SSH extension" setting and dropdown.
+- Three flags, not two: `SshRemoteServer`, `RemoteCodebaseIndexing` and
+  `RemoteCodeReview`. The third gated code review for a remote repository, which
+  needs the remote diff model. It was on by default, so its checks now take the
+  flag-off branch.
+- The `ExitShell` hook, end to end. The remote shell sent it on exit so the client
+  could kill that session's proxy before the tunnel closed. It went from both
+  bootstrap scripts, the DCS parser, the handler trait, the terminal model and two
+  event enums, along with the `WARP_IS_SSH` variable that gated it. In bash the
+  hook also re-trapped `HUP`; a remote bash is back to the `EXIT` trap alone.
+- `AuthEvent::AccessTokenRefreshed` in `warp_server_client` and the daemon handshake
+  setters in `warp_server_auth`. Neither had another reader.
+
+### What a session lost
+
+`SessionType::WarpifiedRemote` carried the `host_id` the daemon reported, and five
+functions branched on it. With no daemon it could only be `None`, so the field is
+gone and each site keeps its `None` arm:
+
+- A remote session has no location: `pwd_as_local_or_remote` and
+  `ActiveSession::location_for_path` return `None`.
+- The diff chip never offers code review in an SSH session.
+- The file tree shows its disabled message for an SSH session instead of waiting
+  for remote metadata.
+- Global search searches local roots only, and the model's per-source failure
+  counts and match cap went with the remote source.
+- Repo detection for a remote session resolves to no repository.
+
+Three more places had to do something for a remote location they can still be
+handed, and all three now do what an unconnected host did: `GlobalBufferModel::open`
+reports `FailedToLoad`, the file notebook goes to its error state, and the code
+editor treats the file as disconnected.
+
+### Two banners that advertised it
+
+The ControlMaster error banner ended "Enabling the SSH extension in settings may
+resolve this issue". The tmux deprecation banner said Warp "now connects to remote
+sessions using the SSH extension". Neither lived in the remote server's files, and
+the user-facing name is "SSH extension", which no spelling of `remote_server`
+finds. Both sentences are rewritten, and
+`TerminalAction::ShowWarpifySettings` went with the first, having no other
+dispatcher. Its two match arms were bare identifiers under a glob import, the shape
+that turned `LogOut` into a catch-all when login went, so the variant and both arms
+went together.
+
+### Tests kept by subject
+
+Four tests fed their input through remote server types and tested something else.
+Three global search tests built a remote search response to test submatch expansion,
+whitespace trimming and character columns; they now build a local match. A terminal
+model test delivered `ExitShell` between two steps it does assert on, and keeps both
+steps. All four pass.
+
+A fifth was kept in the edit pass and dropped in the compile pass.
+`remove_deallocates_buffer` opened a server-local buffer to test
+`GlobalBufferModel::remove`, and was rewritten to open a local one. The compiler
+then reported `remove` as never used. Its last live caller was the remote server's
+buffer tracker; the other is a `DiffViewer::restore_diff_base` override that nothing
+has called since the agent went. A test was all that held the function up, so the
+function, its call in the dead override and the test file went together. Reading
+had found the second caller and stopped there, without asking whether that caller
+was itself reachable.
+
+### What is left
+
+- The remote location types. `LocalOrRemotePath::Remote` is matched in 19 files,
+  `RemotePath` appears in 14 and `HostId` in 8. Removing the variant is a rewrite
+  of the file tree, working directories and code review plumbing, not a deletion.
+  A code pane's persisted `CodeSource` holds a `LocalOrRemotePath`, so an older
+  database may still produce one.
+- `RemoteRepoMetadataModel` and incremental update emission in `repo_metadata`.
+  The wrapper methods the app called to fill the remote sub-model are gone; the
+  sub-model stays, empty, because the crate's own tests drive it.
+- `preferred_session`, threaded from the code review view and the workspace into
+  three `DiffStateModel` methods that now ignore it.
+- `RichContentInsertionPosition::PinToBottom` and the block list's pin logic, whose
+  only user was the install prompt.
+- `AuthState::set_remote_server_bearer_token`, because three test helpers use it to
+  set a bearer token.
+- `SSH_REMOTE_SERVER_CONTROL` and `SSH_REMOTE_SERVER_EXPERIMENT` in the GraphQL
+  schema mirror, and 34 documents under `specs/` and `agents/`. Earlier tiers left
+  both kinds alone too.
+- `prost-build`. The crate's `build.rs` was its only user; `app` still names it as
+  a build dependency and never calls it. That was already true before this tier.
+
+### The settings key
+
+A `settings.toml` written before this tier can still hold
+`ssh_extension_install_mode`. It is ignored. `validate_all_public_settings` and
+`reload_all_public_settings` iterate the registered settings and read each one's
+key; neither enumerates the file, and the file is a `toml_edit` document with no
+schema. An unknown key raises no banner, does not fail the load, and is preserved
+on the next write.
+
+### Verification
+
+Run on macOS arm64 with the pinned toolchain, in a target directory of its own. Each
+`cargo check` in the table was also run on an export of the commit before this
+tier, and the two sets of diagnostics were compared by lint, message, file and
+source line. A warning counts as new only if the earlier commit does not produce it.
+
+| Configuration | Errors | Warnings before | Warnings after | New |
+| --- | --- | --- | --- | --- |
+| `cargo check --profile release-lto --bin warp-nine --features "release_bundle,extern_plist,gui" --target aarch64-apple-darwin` | 0 | 363 | 362 | 0 |
+| `cargo check -p warp` | 0 | 351 | 350 | 0 |
+| `cargo check -p warp --features integration_tests` | 0 | 350 | 349 | 0 |
+| `cargo check -p integration` | 0 | 350 | 349 | 0 |
+| `cargo check -p warp --tests` | 0 | 309 | 309 | 0 |
+
+The first row is the shipping configuration. In the first four rows the warning
+that went is `supports_indexing` never used. In the last the count is level because
+a warning that named two unused functions now names one. No run reports an
+`unreachable pattern`, which is how a match arm that had turned into a catch-all
+would show. `cargo check -p integration --tests` also compiles; no baseline was
+taken for it.
+
+Tests that ran:
+
+- `cargo test -p warp --lib`: 2,773 passed, 0 failed, 4 ignored.
+- `warp_files` 30 passed, `repo_metadata` 128 passed and 2 ignored, `warp_features`
+  1 passed and 1 ignored, `warp_cli` 33 passed, `warp_server_client` 40 passed,
+  `warp_server_auth` 4 passed, `warpui_extras` 2 passed, `warp_util` 82 passed. None
+  failed.
+- `warp_core`: 41 passed, 4 failed. The four are `paths::tests` cases that expect a
+  `.warp-nine` directory and get `.warp-oss`. They fail the same way on the commit
+  before this tier. This tier's only change to that crate is the `ExecutionMode`
+  variant.
+
+`bash -n` and `zsh -n` pass on the two edited bootstrap scripts. Every hook the DCS
+parser still accepts is still sent by a script. Two names are sent and not parsed,
+`ClearOnNextBlock` and the `HOOK` placeholder in a template, and both were in that
+state before this tier. `ExitShell` is gone from both sides.
+
+`rustfmt` ran in check mode, with the options `script/format` passes, on the 86
+Rust files this tier modified and on the same files before it. Both report 36
+hunks, the same ones. Nothing was reformatted by tool: the six files where the
+edit pass had left a line the formatter wanted differently were fixed by hand.
+
+What the compile pass changed that reading had not predicted:
+
+- `GlobalBufferModel::remove` and its test, described under "Tests kept by subject".
+- `warp_files` no longer depends on `warp_core`. Only its remote backend used it.
+- `Cargo.lock` lost one line cargo removed itself: `futures-io` under `tokio-util`.
+  Only the remote server crate's dev dependencies enabled the feature that pulled
+  it in. With the `remote_server` package and the `warp_core` line above, that is
+  the whole lock change, and `cargo metadata --locked` accepts it.
+
+Not checked:
+
+- Windows and Linux. Code under `#[cfg(windows)]` and the Linux-only cfgs was
+  edited by reading and has not been compiled. Two of the removed flag list entries
+  sat under `#[cfg(not(windows))]`.
+- The wasm target.
+- The `remote_tty` feature. `terminal/remote_tty/` is not gated and compiles in
+  every row above, but code under `#[cfg(feature = "remote_tty")]` does not.
+  `cargo check -p warp --features remote_tty` was tried and stops at one unresolved
+  import, `DEFAULT_DOCKER_SANDBOX_BASE_IMAGE` in `workspace/view.rs`, on this tree
+  and on the commit before it alike. It never reaches type checking, so it says
+  nothing about the gated code either way.
+- The integration tests. They compile; none was run.
+- Workspace crates outside the `warp` and `integration` dependency graphs:
+  `voice_input`, `serve-wasm` and `command-signatures-v2`. None depends directly on
+  a crate this tier edited.
+- An SSH session. Nothing here opened the app or connected to a host.
+
+### The built binary
+
+Built afterwards as the shipping configuration (`--profile release-lto --bin warp-nine
+--features release_bundle,extern_plist,gui`, arm64) into a scratch target directory,
+and compared with the installed `303272b45` build:
+
+| | Before | After |
+|---|---|---|
+| `__text` | 33,375,004 | 32,473,172 |
+| `__const` | 40,787,800 | 40,738,648 |
+| `__TEXT` segment | 74,825,728 | 73,859,072 |
+
+About 0.95 MB for 28.9K lines of Rust, the same lines-not-bytes ratio as the earlier
+tiers. `strings` on the new binary finds no `download/cli`, `remote-server` or
+`RemoteServer` (2, 17 and 9 occurrences before).
+
+The benchmark copy of the app (see the README) was built from the same tree and run
+through its launch, saved-session launch (45 shells), new-tab, typing and Enter
+scenarios before and after. Nothing moved outside run-to-run noise. Those sessions are
+all local: an SSH session has still not been opened with this change.

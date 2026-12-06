@@ -9,8 +9,6 @@ use std::path::PathBuf;
 #[cfg(feature = "local_fs")]
 use indexmap::IndexSet;
 #[cfg(feature = "local_fs")]
-use remote_server::manager::RemoteServerManager;
-#[cfg(feature = "local_fs")]
 use repo_metadata::repositories::DetectedRepositories;
 use warp_core::SessionId;
 #[cfg(feature = "local_fs")]
@@ -27,10 +25,10 @@ use crate::code_review::comments::{AttachedReviewComment, ReviewCommentBatch};
 use crate::code_review::diff_state::DiffStateModel;
 use crate::workspace::view::global_search::view::GlobalSearchView;
 
-/// Type-safe wrapper around the map of `LocalOrRemotePath` → `DiffStateModel`.
+/// Wrapper around the map of `LocalOrRemotePath` → `DiffStateModel`.
 ///
-/// Enforces that local keys are always paired with local-backend models and
-/// remote keys with remote-backend models via dedicated insertion methods.
+/// LOCAL FORK: this paired remote keys with remote-backend models through a second
+/// insertion method. Only local keys are inserted now.
 #[cfg(feature = "local_fs")]
 #[derive(Default)]
 struct DiffStateModelMap {
@@ -44,32 +42,8 @@ impl DiffStateModelMap {
     }
 
     /// Insert a model that was created from a `LocalOrRemotePath::Local` key.
-    fn insert_local(
-        &mut self,
-        path: PathBuf,
-        model: ModelHandle<DiffStateModel>,
-        ctx: &AppContext,
-    ) {
-        debug_assert!(
-            matches!(model.as_ref(ctx), DiffStateModel::Local(_)),
-            "insert_local called with a remote-backend DiffStateModel",
-        );
+    fn insert_local(&mut self, path: PathBuf, model: ModelHandle<DiffStateModel>) {
         self.models.insert(LocalOrRemotePath::Local(path), model);
-    }
-
-    /// Insert a model that was created from a `LocalOrRemotePath::Remote` key.
-    fn insert_remote(
-        &mut self,
-        remote_id: RemotePath,
-        model: ModelHandle<DiffStateModel>,
-        ctx: &AppContext,
-    ) {
-        debug_assert!(
-            matches!(model.as_ref(ctx), DiffStateModel::Remote(_)),
-            "insert_remote called with a local-backend DiffStateModel",
-        );
-        self.models
-            .insert(LocalOrRemotePath::Remote(remote_id), model);
     }
 
     fn remove(&mut self, key: &LocalOrRemotePath) -> Option<ModelHandle<DiffStateModel>> {
@@ -374,45 +348,32 @@ impl WorkingDirectoriesModel {
 
     /// Get or create a DiffStateModel for a specific repository.
     ///
-    /// If the model doesn't exist, it will be created. For remote
-    /// repositories we require a connected session for the host; returns
-    /// `None` when none exists so callers treat the panel as unavailable
-    /// for that repo rather than producing a model that cannot subscribe.
+    /// If the model doesn't exist, it will be created. Returns `None` for a
+    /// remote repository so callers treat the panel as unavailable for it.
+    ///
+    /// LOCAL FORK: a remote repository got a model when its host had a connected
+    /// remote server, reached through `_preferred_session`. The parameter is kept in
+    /// the signature so the call sites are unchanged.
     pub fn get_or_create_diff_state_model(
         &mut self,
         key: LocalOrRemotePath,
-        preferred_session: Option<SessionId>,
+        _preferred_session: Option<SessionId>,
         ctx: &mut ModelContext<Self>,
     ) -> Option<ModelHandle<DiffStateModel>> {
         if let Some(model) = self.diff_state_models.get(&key) {
             return Some(model.clone());
         }
 
-        let diff_state_model = match &key {
-            LocalOrRemotePath::Local(path) => {
-                let path = path.clone();
-                ctx.add_model(|ctx| DiffStateModel::new_local(path, ctx))
-            }
-            LocalOrRemotePath::Remote(remote_path) => {
-                let mgr_handle = RemoteServerManager::handle(ctx);
-                mgr_handle
-                    .as_ref(ctx)
-                    .client_for_host(&remote_path.host_id)?;
-                let remote_path = remote_path.clone();
-                ctx.add_model(|ctx| DiffStateModel::new_remote(remote_path, preferred_session, ctx))
-            }
+        let LocalOrRemotePath::Local(path) = key else {
+            return None;
         };
 
-        match key {
-            LocalOrRemotePath::Local(path) => {
-                self.diff_state_models
-                    .insert_local(path, diff_state_model.clone(), ctx);
-            }
-            LocalOrRemotePath::Remote(remote_id) => {
-                self.diff_state_models
-                    .insert_remote(remote_id, diff_state_model.clone(), ctx);
-            }
-        }
+        let diff_state_model = {
+            let path = path.clone();
+            ctx.add_model(|ctx| DiffStateModel::new_local(path, ctx))
+        };
+        self.diff_state_models
+            .insert_local(path, diff_state_model.clone());
 
         Some(diff_state_model)
     }

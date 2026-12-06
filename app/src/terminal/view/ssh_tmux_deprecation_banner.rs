@@ -1,6 +1,6 @@
 //! One-time inline banner shown to users who had previously opted into the now-deprecated
 //! tmux-based SSH warpification flow. It explains that tmux SSH warpification has been turned
-//! off in favor of Warp's SSH extension (remote server) and links to the docs.
+//! off and links to the docs.
 //!
 //! The banner is shown at most once per affected user: it is gated on the
 //! `ssh_tmux_deprecation_notice_pending` setting, which is set by a one-time migration and
@@ -22,8 +22,9 @@ use crate::ui_components::icons::Icon;
 
 const BANNER_TITLE: &str = "Tmux SSH warpification has been deprecated";
 
-const BANNER_BODY: &str = "Warp now connects to remote sessions using the SSH extension, which is \
-    more robust than the tmux-based flow. The tmux option has been removed.";
+// LOCAL FORK: upstream's text pointed at the SSH extension, which went with the remote server.
+const BANNER_BODY: &str =
+    "Warp now connects to remote sessions using the SSH wrapper. The tmux option has been removed.";
 
 const LEARN_MORE_LABEL: &str = "Learn more";
 

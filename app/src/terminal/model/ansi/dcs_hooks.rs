@@ -75,9 +75,6 @@ pub(super) enum DProtoHook {
     FinishUpdate {
         value: FinishUpdateValue,
     },
-    ExitShell {
-        value: ExitShellValue,
-    },
 }
 
 impl DProtoHook {
@@ -95,7 +92,6 @@ impl DProtoHook {
             DProtoHook::InitSubshell { .. } => "InitSubshell",
             DProtoHook::SourcedRcFileForWarp { .. } => "SourcedRcFileForWarp",
             DProtoHook::FinishUpdate { .. } => "FinishUpdate",
-            DProtoHook::ExitShell { .. } => "ExitShell",
         }
     }
 
@@ -105,7 +101,6 @@ impl DProtoHook {
         match self {
             DProtoHook::InitShell { value } => Some(value.session_id),
             DProtoHook::Precmd { value } => value.session_id().map(SessionId::from),
-            DProtoHook::ExitShell { value } => Some(value.session_id),
             DProtoHook::Preexec { value } => value.session_id.map(SessionId::from),
             DProtoHook::CommandFinished { value } => value.session_id.map(SessionId::from),
             DProtoHook::Bootstrapped { value } => value.session_id.map(SessionId::from),
@@ -133,8 +128,7 @@ impl DProtoHook {
             | DProtoHook::InputBuffer { .. }
             | DProtoHook::Clear { .. }
             | DProtoHook::InitSubshell { .. }
-            | DProtoHook::FinishUpdate { .. }
-            | DProtoHook::ExitShell { .. } => true,
+            | DProtoHook::FinishUpdate { .. } => true,
             DProtoHook::SourcedRcFileForWarp { .. } => false,
         }
     }
@@ -174,9 +168,6 @@ impl DProtoHook {
                 value: Default::default(),
             }),
             "FinishUpdate" => Some(DProtoHook::FinishUpdate {
-                value: Default::default(),
-            }),
-            "ExitShell" => Some(DProtoHook::ExitShell {
                 value: Default::default(),
             }),
             _ => {
@@ -358,14 +349,6 @@ impl DProtoHook {
                 "session_id" => value.session_id = v.parse::<u64>().ok(),
                 _ => {
                     log::warn!("Tried to add unknown field {key} to InitSubshell hook");
-                }
-            },
-            DProtoHook::ExitShell { value } => match key.as_ref() {
-                "session_id" => {
-                    value.session_id = v.parse::<u64>().ok().map(Into::into).unwrap_or_default()
-                }
-                _ => {
-                    log::warn!("Tried to add unknown field {key} to ExitShell hook");
                 }
             },
             _ => {
@@ -802,16 +785,8 @@ pub struct FinishUpdateValue {
     pub session_id: HookSessionId,
 }
 
-/// Received from the pty right before the remote shell exits (via `exit`,
-/// `logout`, Ctrl-D on an empty prompt, etc.). Lets the Warp client drop
-/// per-session resources — in particular the `ssh … remote-server-proxy`
-/// child process that holds a multiplexed channel on the foreground ssh
-/// ControlMaster — before the user's outer ssh tunnel tries to close, so
-/// the master can exit cleanly instead of hanging on orphaned slaves.
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-pub struct ExitShellValue {
-    pub session_id: SessionId,
-}
+// LOCAL FORK: the `ExitShell` hook and `ExitShellValue` went with the remote server. The
+// remote shell sent it on exit so the client could kill that session's proxy process.
 
 /// Custom serde deserializer that trims trailing null bytes.
 fn trim_null_byte_deserializer<'de, D>(deserializer: D) -> Result<String, D::Error>

@@ -10,8 +10,6 @@ use warpui_core::{AppContext, Entity, SingletonEntity};
 
 use super::anonymous_id::get_or_create_anonymous_id;
 use super::credentials::Credentials;
-#[cfg(any(not(target_family = "wasm"), test, feature = "test-util"))]
-use super::user::UserMetadata;
 use super::user::persistence::PersistedUser;
 use super::user::{
     AnonymousUserType, FirebaseAuthTokens, PersonalObjectLimits, PrincipalType, User,
@@ -239,22 +237,11 @@ impl AuthState {
         *self.credentials.write() = credentials;
     }
 
-    /// Applies auth data received by the remote server daemon handshake.
+    /// Sets bearer-token credentials. An empty token clears them.
     ///
-    /// Empty values are authoritative: an empty token clears bearer credentials, and an empty user
-    /// ID clears the daemon user identity.
-    #[cfg(any(not(target_family = "wasm"), test, feature = "test-util"))]
-    pub fn apply_remote_server_auth_context(
-        &self,
-        auth_token: String,
-        user_id: String,
-        user_email: String,
-    ) {
-        self.set_remote_server_bearer_token(auth_token);
-        self.set_remote_server_user(user_id, user_email);
-    }
-
-    /// Applies bearer-token credentials received from the remote server daemon.
+    /// LOCAL FORK: the remote server daemon applied the token and user identity from its
+    /// client handshake through this and `apply_remote_server_auth_context`. The daemon
+    /// went, and only tests call this now.
     #[cfg(any(not(target_family = "wasm"), test, feature = "test-util"))]
     pub fn set_remote_server_bearer_token(&self, auth_token: String) {
         if auth_token.is_empty() {
@@ -262,40 +249,6 @@ impl AuthState {
             return;
         }
         self.set_credentials(Some(Credentials::Bearer(auth_token)));
-    }
-
-    #[cfg(any(not(target_family = "wasm"), test, feature = "test-util"))]
-    fn set_remote_server_user(&self, user_id: String, user_email: String) {
-        let mut user = self.user.write();
-        if user_id.is_empty() {
-            *user = None;
-            return;
-        }
-
-        match user.as_mut() {
-            Some(user) => {
-                user.local_id = UserUid::new(&user_id);
-                user.metadata.email = user_email;
-            }
-            None => {
-                *user = Some(User {
-                    local_id: UserUid::new(&user_id),
-                    metadata: UserMetadata {
-                        email: user_email,
-                        display_name: None,
-                        photo_url: None,
-                    },
-                    is_onboarded: false,
-                    needs_sso_link: false,
-                    anonymous_user_type: None,
-                    is_on_work_domain: false,
-                    linked_at: None,
-                    personal_object_limits: None,
-                    principal_type: PrincipalType::default(),
-                    global_skills: Vec::new(),
-                });
-            }
-        }
     }
 
     /// Updates the Firebase auth tokens within the current credentials.

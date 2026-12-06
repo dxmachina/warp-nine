@@ -275,7 +275,6 @@ fn initialize_app(app: &mut App) {
     app.add_singleton_model(UndoCloseStack::new);
     app.add_singleton_model(|_| IgnoredSuggestionsModel::new(vec![]));
     app.add_singleton_model(|_| History::new(vec![]));
-    app.add_singleton_model(remote_server::manager::RemoteServerManager::new);
 }
 
 #[test]

@@ -1,14 +1,7 @@
 use super::{DiffMode, DiffState, DiffStateModel};
 
-#[test]
-fn new_for_test_creates_local_variant() {
-    warpui::App::test((), |mut app| async move {
-        let handle = app.add_model(DiffStateModel::new_for_test);
-        handle.read(&app, |model, _ctx| {
-            assert!(matches!(model, DiffStateModel::Local(_)));
-        });
-    });
-}
+// LOCAL FORK: `new_for_test_creates_local_variant` asserted the wrapper was not the remote
+// variant, which went with the remote server.
 
 #[test]
 fn get_returns_not_in_repository_for_test_model() {

@@ -6,7 +6,7 @@
 //! path, and the anonymous-user signup machinery. Roughly 4,200 lines across 13 files.
 //!
 //! `AuthState` itself stays. It lives in `warp_server_auth` and is read by features this
-//! build keeps: session sharing, the cloud object model, the remote-server SSH context and
+//! build keeps: session sharing, the cloud object model and
 //! crash reporting all ask it for a user id or a logged-in flag. It is now permanently
 //! logged out (see `AuthState::initialize`, which this fork pins to `None`), so every one
 //! of those reads takes its logged-out branch. Removing the type would mean rewriting

@@ -8,7 +8,6 @@
 #[cfg(feature = "local_fs")]
 use std::path::Path;
 
-use warp_core::HostId;
 use warp_util::standardized_path::StandardizedPath;
 use warpui_core::{AppContext, ModelContext, ModelHandle, SingletonEntity};
 
@@ -79,21 +78,8 @@ impl RepoMetadataModel {
         Self { local, remote }
     }
 
-    /// Creates a new `RepoMetadataModel` with incremental update emission
-    /// enabled on the local sub-model. Used by the remote server.
-    pub fn new_with_incremental_updates(ctx: &mut ModelContext<Self>) -> Self {
-        let local = ctx.add_model(|ctx| {
-            let mut model = LocalRepoMetadataModel::new(ctx);
-            model.set_emit_incremental_updates(true);
-            model
-        });
-        let remote = ctx.add_model(RemoteRepoMetadataModel::new);
-
-        ctx.subscribe_to_model(&local, Self::forward_local_event);
-        ctx.subscribe_to_model(&remote, Self::forward_remote_event);
-
-        Self { local, remote }
-    }
+    // LOCAL FORK: fn new_with_incremental_updates removed. The remote server daemon used
+    // it to turn on incremental update emission in the local sub-model.
 
     // ── Event forwarding ─────────────────────────────────────────────
 
@@ -408,46 +394,9 @@ impl RepoMetadataModel {
             .update(ctx, |local, ctx| local.remove_lazy_loaded_path(&path, ctx));
     }
 
-    // ── Remote-specific operations ─────────────────────────────────
-    // These delegate to the remote sub-model and are called by the
-    // RemoteServerManager event subscription in the app layer.
-
-    /// Inserts or replaces a remote repository from a snapshot push event.
-    pub fn insert_remote_snapshot(
-        &self,
-        host_id: HostId,
-        update: &RepoMetadataUpdate,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.remote.update(ctx, |remote, ctx| {
-            remote.insert_from_snapshot(host_id, update, ctx);
-        });
-    }
-
-    /// Applies an incremental remote repo metadata update.
-    pub fn apply_remote_incremental_update(
-        &self,
-        host_id: &HostId,
-        update: &RepoMetadataUpdate,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let host_id = host_id.clone();
-        self.remote.update(ctx, |remote, ctx| {
-            remote.apply_incremental_update(&host_id, update, ctx);
-        });
-    }
-
-    /// Removes all remote repositories for the given host (e.g. on disconnect).
-    pub fn remove_remote_repositories_for_host(
-        &self,
-        host_id: &HostId,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let host_id = host_id.clone();
-        self.remote.update(ctx, |remote, ctx| {
-            remote.remove_repositories_for_host(&host_id, ctx);
-        });
-    }
+    // LOCAL FORK: fns insert_remote_snapshot, apply_remote_incremental_update and
+    // remove_remote_repositories_for_host removed. The app called them from its remote
+    // server subscription to fill the remote sub-model, which nothing populates now.
 
     /// Removes a repository (local or remote) from tracking.
     pub fn remove_repository(

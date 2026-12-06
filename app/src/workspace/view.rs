@@ -199,7 +199,6 @@ use crate::prompt::editor_modal::{
     OpenSource as PromptEditorOpenSource,
 };
 use crate::quit_warning::UnsavedStateSummary;
-use crate::remote_server::manager::RemoteServerManager;
 // LOCAL FORK: `ResourceCenterEvent`/`Page`/`View` are gone with the panel; the
 // tip state moved to `crate::tips`.
 use crate::root_view::{NewWorkspaceSource, OpenLaunchConfigArg, quake_mode_window_id};
@@ -12245,7 +12244,7 @@ impl Workspace {
         match pane_group_handle.as_ref(ctx).active_session_view(ctx) {
             Some(terminal_handle) => {
                 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
-                let (session, pwd_location, is_local, is_wsl_session, session_id, has_pending_ssh) =
+                let (session, pwd_location, is_local, is_wsl_session, has_pending_ssh) =
                     terminal_handle.read(ctx, |terminal, ctx| {
                         let active_session_id = terminal.active_block_session_id();
                         let session = active_session_id
@@ -12259,7 +12258,6 @@ impl Workspace {
                             pwd_location,
                             is_local,
                             is_wsl_session,
-                            active_session_id,
                             has_pending_ssh,
                         )
                     });
@@ -12281,21 +12279,10 @@ impl Workspace {
                 let is_remote = matches!(is_local, Some(false));
                 let is_unsupported_session = is_wsl_session;
 
-                // Check whether this remote session has an active remote server
-                // connection (or is in the process of connecting). This is only
-                // true for Auto SSH Warpification (mode 1) sessions where
-                // `connect_session` was called at `InitShell` time.
-                let has_remote_server = is_remote
-                    && FeatureFlag::SshRemoteServer.is_enabled()
-                    && session_id.is_some_and(|sid| {
-                        RemoteServerManager::as_ref(ctx).is_session_potentially_active(sid)
-                    });
-
                 let enablement = CodingPanelEnablementState::from_session_env(
                     file_tree_and_global_search_are_enabled,
                     is_remote,
                     is_unsupported_session,
-                    has_remote_server,
                 );
 
                 // When an SSH command is running (pending host set + block
@@ -12330,7 +12317,6 @@ impl Workspace {
             _ => {
                 let enablement = CodingPanelEnablementState::from_session_env(
                     file_tree_and_global_search_are_enabled,
-                    false,
                     false,
                     false,
                 );

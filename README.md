@@ -11,7 +11,7 @@ Not affiliated with or endorsed by Warp Dev, Inc.
 | | For | Size | Minimum OS |
 |---|---|---|---|
 | **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 31 MB | macOS 11.0 |
-| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel | 34 MB | macOS 10.14 |
+| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel | 33 MB | macOS 10.14 |
 | **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/download/v9.2026.08.28.15.54.180d00cce/WarpNineSetup.exe)** | Windows x64 | 35 MB | Windows 10 |
 
 Open the image and drag WarpNine to Applications. The build is Developer ID signed

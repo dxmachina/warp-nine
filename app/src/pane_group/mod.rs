@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 
+use instant::Instant;
 use itertools::Itertools;
 use lazy_static::lazy_static;
 use markdown_parser::FormattedTextFragment;
@@ -111,6 +112,7 @@ use crate::util::openable_file_type::FileTarget;
 use crate::view_components::ToastFlavor;
 use crate::workflows::workflow::Workflow;
 use crate::workflows::{WorkflowSelectionSource, WorkflowSource, WorkflowType};
+use crate::workspace::tab_activity::TabMarker;
 use crate::workspace::tab_group::TabGroupId;
 use crate::workspace::{self, CommandSearchOptions, PaneViewLocator, TabBarLocation};
 
@@ -4780,6 +4782,30 @@ impl PaneGroup {
             window_bounds.origin() + tab_bar_offset,
             window_bounds.size() - tab_bar_offset,
         )
+    }
+
+    /// LOCAL FORK: the marker for this tab in the vertical tabs panel: the most pressing
+    /// thing any of its terminals has to report.
+    pub fn tab_marker(&self, now: Instant, ctx: &AppContext) -> TabMarker {
+        self.panes_of::<TerminalPane>()
+            .map(|pane| {
+                pane.terminal_view(ctx)
+                    .as_ref(ctx)
+                    .tab_activity()
+                    .marker(now)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// LOCAL FORK: the user is looking at this tab, so its terminals have nothing unseen.
+    pub fn mark_tab_activity_seen(&self, ctx: &AppContext) {
+        for pane in self.panes_of::<TerminalPane>() {
+            pane.terminal_view(ctx)
+                .as_ref(ctx)
+                .tab_activity()
+                .mark_seen();
+        }
     }
 
     /// Filters out any hidden panes that aren't yet deleted (due to undo functionality).

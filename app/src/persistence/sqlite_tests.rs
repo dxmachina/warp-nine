@@ -375,6 +375,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
             right_panel: None,
             group_id: None,
             pinned: false,
+            last_used_at: None,
         }],
         active_tab_index: 0,
         bounds: None,
@@ -459,6 +460,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             }],
             active_tab_index: 0,
             bounds: None,
@@ -537,6 +539,7 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             }],
             active_tab_index: 0,
             bounds: None,
@@ -620,6 +623,7 @@ fn test_sqlite_round_trips_tab_groups() {
         right_panel: None,
         group_id: Some(group_id),
         pinned: false,
+        last_used_at: None,
     };
     let tab_outside_group = TabSnapshot {
         custom_title: None,
@@ -645,6 +649,7 @@ fn test_sqlite_round_trips_tab_groups() {
         right_panel: None,
         group_id: None,
         pinned: false,
+        last_used_at: None,
     };
 
     let app_state = AppState {
@@ -737,6 +742,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: None,
         pinned: true,
+        last_used_at: Some(1_765_000_000),
     };
     let unpinned_tab = TabSnapshot {
         custom_title: None,
@@ -762,6 +768,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: Some(unpinned_group_id),
         pinned: false,
+        last_used_at: None,
     };
     let tab_in_pinned_group = TabSnapshot {
         custom_title: None,
@@ -787,6 +794,7 @@ fn test_sqlite_round_trips_pinned_state() {
         right_panel: None,
         group_id: Some(pinned_group_id),
         pinned: false,
+        last_used_at: None,
     };
 
     let app_state = AppState {
@@ -840,6 +848,9 @@ fn test_sqlite_round_trips_pinned_state() {
     // Tabs come back in insertion order; pinned flag should match what we saved.
     assert_eq!(restored_window.tabs.len(), 3);
     assert!(restored_window.tabs[0].pinned);
+    // The last-used time round-trips too, and a tab saved without one stays without.
+    assert_eq!(restored_window.tabs[0].last_used_at, Some(1_765_000_000));
+    assert_eq!(restored_window.tabs[1].last_used_at, None);
     assert!(!restored_window.tabs[1].pinned);
     assert!(!restored_window.tabs[2].pinned);
 

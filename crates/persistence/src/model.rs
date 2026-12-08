@@ -351,6 +351,8 @@ pub struct Tab {
     pub color: Option<String>,
     pub tab_group_id: Option<i32>,
     pub pinned: bool,
+    /// LOCAL FORK: when the tab was last the active one, in seconds since the Unix epoch.
+    pub last_used_at: Option<i64>,
 }
 
 #[derive(Insertable)]
@@ -361,6 +363,8 @@ pub struct NewTab {
     pub color: Option<String>,
     pub tab_group_id: Option<i32>,
     pub pinned: bool,
+    /// LOCAL FORK: when the tab was last the active one, in seconds since the Unix epoch.
+    pub last_used_at: Option<i64>,
 }
 
 /// Persisted form of a tab group. `name` is optional — untitled groups omit

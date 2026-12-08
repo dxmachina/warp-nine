@@ -1,0 +1,1 @@
+ALTER TABLE tabs ADD COLUMN last_used_at BIGINT;

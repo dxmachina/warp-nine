@@ -12,8 +12,9 @@ use warpui::{EntityId, WindowId};
 
 use super::global_actions::{ForkFromExchange, ForkedConversationDestination};
 use super::tab_settings::{
-    VerticalTabsCompactSubtitle, VerticalTabsDisplayGranularity, VerticalTabsPrimaryInfo,
-    VerticalTabsTabItemMode, VerticalTabsViewMode,
+    IdleTabsKeepRecent, IdleTabsThreshold, VerticalTabsCompactSubtitle,
+    VerticalTabsDisplayGranularity, VerticalTabsPrimaryInfo, VerticalTabsTabItemMode,
+    VerticalTabsViewMode,
 };
 use super::view::WorkspaceBanner;
 // LOCAL FORK: a `#[cfg(not(target_family = "wasm"))]` attribute sat here and was not ours to keep.
@@ -386,6 +387,16 @@ pub enum WorkspaceAction {
     ToggleVerticalTabsShowPrLink,
     ToggleVerticalTabsShowDiffStats,
     ToggleVerticalTabsShowDetailsOnHover,
+    /// LOCAL FORK: turn project badges in the vertical tabs panel on or off.
+    ToggleVerticalTabsProjectBadges,
+    /// LOCAL FORK: turn the Idle group in the vertical tabs panel on or off.
+    ToggleGroupIdleTabs,
+    /// LOCAL FORK: how long a tab goes unused before it moves into the Idle group.
+    SetIdleTabsThreshold(IdleTabsThreshold),
+    /// LOCAL FORK: how many of the most recently used tabs stay out of the Idle group.
+    SetIdleTabsKeepRecent(IdleTabsKeepRecent),
+    /// LOCAL FORK: collapse or expand the Idle group.
+    ToggleIdleTabsCollapsed,
     /// Closes the focused panel. This happens as an explicit action from the user.
     ClosePanel,
     CopyTextToClipboard(String),
@@ -448,6 +459,9 @@ pub enum WorkspaceAction {
     OpenFilePath {
         path: PathBuf,
     },
+    /// LOCAL FORK: open the working directory of the active tab's session in the system
+    /// file manager. The tab right-click menu uses `OpenFilePath` with the directory.
+    OpenActiveSessionFolder,
     TerminateApp,
     CloseWindow,
     /// Help the user call the Warp executable with the [`crate::args::DEBUG_DUMP_FLAG`].
@@ -889,6 +903,11 @@ impl WorkspaceAction {
             | ToggleVerticalTabsShowPrLink
             | ToggleVerticalTabsShowDiffStats
             | ToggleVerticalTabsShowDetailsOnHover
+            | ToggleVerticalTabsProjectBadges
+            | ToggleGroupIdleTabs
+            | SetIdleTabsThreshold(_)
+            | SetIdleTabsKeepRecent(_)
+            | ToggleIdleTabsCollapsed
             | ToggleWelcomeTips
             | CopyTextToClipboard(_)
             | CopyCurrentPath
@@ -925,6 +944,7 @@ impl WorkspaceAction {
             | RunCommand { .. }
             | InsertInInput { .. }
             | OpenFilePath { .. }
+            | OpenActiveSessionFolder
             | TerminateApp
             | TabHoverWidthStart { .. }
             | TabHoverWidthEnd

@@ -52,6 +52,16 @@ use crate::workspace::{
 pub const TAB_BAR_BORDER_HEIGHT: f32 = 1.0;
 pub(crate) const TAB_INDICATOR_HEIGHT: f32 = 14.0;
 
+/// LOCAL FORK: label for opening a session's working directory in the system file manager,
+/// shared by the tab right-click menu and the keybinding's description.
+pub const OPEN_FOLDER_IN_FILE_MANAGER_LABEL: &str = if cfg!(target_os = "macos") {
+    "Open folder in Finder"
+} else if cfg!(target_os = "windows") {
+    "Open folder in Explorer"
+} else {
+    "Open folder in file manager"
+};
+
 /// Label for the tab right-click menu's "Move to group" submenu parent.
 pub const MOVE_TO_GROUP_LABEL: &str = "Move to group";
 
@@ -182,6 +192,71 @@ pub struct TabData {
     pub in_multi_selection: bool,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// LOCAL FORK: when this tab was last the active one, in seconds since the Unix epoch.
+    /// The vertical tabs panel moves tabs that have not been used for a while into an
+    /// Idle group (see `Workspace::idle_tab_indices`).
+    pub last_used_at: i64,
+}
+
+/// Seconds since the Unix epoch, for `TabData::last_used_at`.
+pub fn unix_time_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// What keeps a tab out of the Idle group however long it has gone unused.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IdleTabExemptions {
+    pub is_active: bool,
+    pub is_pinned: bool,
+    /// The tab is in a group the user made: it stays where they put it.
+    pub is_in_group: bool,
+    /// The tab has output the user has not seen, or asked for attention.
+    pub wants_the_user: bool,
+}
+
+impl IdleTabExemptions {
+    fn any(self) -> bool {
+        let Self {
+            is_active,
+            is_pinned,
+            is_in_group,
+            wants_the_user,
+        } = self;
+        is_active || is_pinned || is_in_group || wants_the_user
+    }
+}
+
+/// LOCAL FORK: which tabs belong in the Idle group at `now`, as indices into `tabs`, in
+/// order. Each tab is given as when it was last used (seconds since the Unix epoch, as
+/// `now` is) and what exempts it.
+///
+/// A tab is idle once it has gone unused for `threshold_secs`, unless it is exempt or is
+/// one of the `keep_recent` most recently used of the tabs that could be idle. The second
+/// rule is what keeps a working set in the list after a night away, when every tab is
+/// past the threshold.
+pub fn idle_tab_indices(
+    tabs: &[(i64, IdleTabExemptions)],
+    now: i64,
+    threshold_secs: i64,
+    keep_recent: usize,
+) -> Vec<usize> {
+    let mut candidates: Vec<usize> = tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, exemptions))| !exemptions.any())
+        .map(|(index, _)| index)
+        .collect();
+    // Most recently used first; equal times keep their order in the list.
+    candidates.sort_by_key(|index| std::cmp::Reverse(tabs[*index].0));
+    let mut idle: Vec<usize> = candidates
+        .into_iter()
+        .skip(keep_recent)
+        .filter(|index| now.saturating_sub(tabs[*index].0) >= threshold_secs)
+        .collect();
+    idle.sort_unstable();
+    idle
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";
@@ -202,6 +277,7 @@ impl TabData {
             group_id: None,
             in_multi_selection: false,
             pinned: false,
+            last_used_at: unix_time_now(),
         }
     }
 
@@ -269,6 +345,7 @@ impl TabData {
             self.pin_menu_items(index),
             self.tab_group_menu_items(index, tab_groups, is_only_member_of_group),
             self.copy_metadata_menu_items(pane_name_target, ctx),
+            self.open_folder_menu_items(pane_name_target, ctx),
             self.modify_tab_menu_items(index, can_move_left, can_move_right, pane_name_target, ctx),
             self.close_tab_menu_items(index, tabs_len, ctx),
             Self::save_config_menu_items(index),
@@ -375,6 +452,31 @@ impl TabData {
         }
 
         menu_items
+    }
+
+    /// LOCAL FORK: an entry that opens the working directory of the clicked pane (or of the
+    /// tab's focused session) in the system file manager. Absent when that session is not a
+    /// local one with a known directory.
+    fn open_folder_menu_items(
+        &self,
+        pane_name_target: Option<PaneNameMenuTarget>,
+        ctx: &AppContext,
+    ) -> Vec<MenuItem<WorkspaceAction>> {
+        let pane_group = self.pane_group.as_ref(ctx);
+        let terminal_view = pane_name_target
+            .filter(|target| self.pane_group.id() == target.locator.pane_group_id)
+            .and_then(|target| pane_group.terminal_view_from_pane_id(target.locator.pane_id, ctx))
+            .or_else(|| pane_group.focused_session_view(ctx));
+        let Some(path) =
+            terminal_view.and_then(|view| view.as_ref(ctx).active_session_path_if_local(ctx))
+        else {
+            return vec![];
+        };
+        vec![
+            MenuItemFields::new(OPEN_FOLDER_IN_FILE_MANAGER_LABEL)
+                .with_on_select_action(WorkspaceAction::OpenFilePath { path })
+                .into_item(),
+        ]
     }
 
     fn push_copy_metadata_menu_item(

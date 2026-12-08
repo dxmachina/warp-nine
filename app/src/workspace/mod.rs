@@ -11,9 +11,11 @@ mod home;
 mod lightbox_view;
 mod native_modal;
 mod one_time_modal_model;
+pub mod project_badge;
 mod registry;
 pub mod rewind_confirmation_dialog;
 pub mod sync_inputs;
+pub mod tab_activity;
 pub mod tab_group;
 pub mod tab_settings;
 mod toast_stack;
@@ -45,7 +47,7 @@ use crate::features::FeatureFlag;
 use crate::palette::PaletteMode;
 use crate::server::telemetry::{AgentModeEntrypoint, PaletteSource};
 use crate::settings_view::{self, SettingsSection, flags};
-use crate::tab::{NewSessionMenuItem, uses_vertical_tabs};
+use crate::tab::{NewSessionMenuItem, OPEN_FOLDER_IN_FILE_MANAGER_LABEL, uses_vertical_tabs};
 use crate::util::bindings::{self, CustomAction, cmd_or_ctrl_shift, is_binding_pty_compliant};
 use crate::{code, modal, notebooks, tab_configs};
 
@@ -869,6 +871,32 @@ pub fn init(app: &mut AppContext) {
         "workspace:rename_active_pane",
         "Rename the current pane",
         WorkspaceAction::RenameActivePane,
+    )
+    .with_group(bindings::BindingGroup::Settings.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+
+    // LOCAL FORK: the active tab's working directory, in the system file manager.
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:open_active_session_folder",
+        OPEN_FOLDER_IN_FILE_MANAGER_LABEL,
+        WorkspaceAction::OpenActiveSessionFolder,
+    )
+    .with_group(bindings::BindingGroup::Navigation.as_str())
+    .with_context_predicate(id!("Workspace"))
+    .with_mac_key_binding("alt-cmd-r")]);
+
+    // LOCAL FORK: the vertical tabs panel's project badges and Idle group.
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_vertical_tabs_project_badges",
+        "Toggle project badges on vertical tabs",
+        WorkspaceAction::ToggleVerticalTabsProjectBadges,
+    )
+    .with_group(bindings::BindingGroup::Settings.as_str())
+    .with_context_predicate(id!("Workspace"))]);
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_group_idle_tabs",
+        "Toggle grouping of idle tabs",
+        WorkspaceAction::ToggleGroupIdleTabs,
     )
     .with_group(bindings::BindingGroup::Settings.as_str())
     .with_context_predicate(id!("Workspace"))]);

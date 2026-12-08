@@ -979,6 +979,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         .group_id
                         .and_then(|group_id| tab_group_row_ids.get(&group_id).copied()),
                     pinned: tab.pinned,
+                    last_used_at: tab.last_used_at,
                 })
                 .collect();
 
@@ -2352,6 +2353,7 @@ fn read_sqlite_data(
                                 right_panel,
                                 group_id,
                                 pinned: tab.pinned,
+                                last_used_at: tab.last_used_at,
                             })
                         })
                         .collect();

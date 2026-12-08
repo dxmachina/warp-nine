@@ -84,6 +84,9 @@ pub struct TabSnapshot {
     pub group_id: Option<TabGroupId>,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// LOCAL FORK: when the tab was last the active one, in seconds since the Unix epoch.
+    /// `None` for a session saved before this was recorded.
+    pub last_used_at: Option<i64>,
 }
 
 impl TabSnapshot {

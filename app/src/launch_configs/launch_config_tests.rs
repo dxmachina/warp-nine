@@ -20,6 +20,7 @@ fn single_tab_snapshot(root: PaneNodeSnapshot) -> AppState {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             }],
             active_tab_index: 0,
             bounds: None,
@@ -374,6 +375,7 @@ fn test_config_with_active_tab_index() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             };
             3
         ],
@@ -410,6 +412,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             },
             TabSnapshot {
                 custom_title: None,
@@ -438,6 +441,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             },
         ],
     );
@@ -478,6 +482,7 @@ fn test_config_with_active_tab_being_filtered() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             },
             TabSnapshot {
                 custom_title: None,
@@ -501,6 +506,7 @@ fn test_config_with_active_tab_being_filtered() {
                 right_panel: None,
                 group_id: None,
                 pinned: false,
+                last_used_at: None,
             },
         ],
     );

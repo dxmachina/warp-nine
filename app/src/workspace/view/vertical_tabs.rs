@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use instant::Instant;
 use languages::language_by_local_filename;
 use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
@@ -57,10 +58,15 @@ use crate::util::bindings::keybinding_name_to_display_string;
 use crate::util::color::Opacity;
 use crate::workspace::action::{NewSessionMenuAnchor, WorkspaceAction};
 use crate::workspace::cross_window_tab_drag::CrossWindowTabDrag;
+use crate::workspace::project_badge::{
+    PROJECT_BADGE_COLORS, project_color_index, project_initials,
+};
+use crate::workspace::tab_activity::TabMarker;
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
 use crate::workspace::tab_settings::{
-    TabSettings, VerticalTabsCompactSubtitle, VerticalTabsDisplayGranularity,
-    VerticalTabsPrimaryInfo, VerticalTabsTabItemMode, VerticalTabsViewMode,
+    IdleTabsKeepRecent, IdleTabsThreshold, TabSettings, VerticalTabsCompactSubtitle,
+    VerticalTabsDisplayGranularity, VerticalTabsPrimaryInfo, VerticalTabsTabItemMode,
+    VerticalTabsViewMode,
 };
 use crate::workspace::{
     PaneViewLocator, TabBarLocation, TabContextMenuAnchor, VerticalTabsPaneContextMenuTarget,
@@ -106,6 +112,11 @@ pub(super) const VERTICAL_TABS_DETAIL_SIDECAR_POSITION_ID: &str = "vertical_tabs
 /// Total size of the icon-with-status component rendered for each vertical-tabs row.
 /// Sub-components (circle, badge, cloud) are derived inside `render_icon_with_status`.
 const VERTICAL_TABS_ICON_SIZE: f32 = 24.;
+const PROJECT_BADGE_FONT_SIZE: f32 = 10.;
+const PROJECT_BADGE_CORNER_RADIUS: f32 = 6.;
+const PROJECT_BADGE_OPACITY: Opacity = 30;
+const TAB_MARKER_DOT_SIZE: f32 = 8.;
+const TAB_MARKER_DOT_OVERHANG: f32 = 3.;
 
 /// Icon size for the per-line conversation status pill in Summary mode. Pairs with
 /// `STATUS_ELEMENT_PADDING` (2px) for an overall ~14px element next to a 12pt title.
@@ -254,6 +265,104 @@ enum TerminalPrimaryLineFont {
     Monospace,
 }
 
+/// LOCAL FORK: a row's icon, with a dot on its corner when the row's tab has something to
+/// report: a ring while a command is producing output, a dot in the theme's cyan for
+/// output not yet seen, and a dot in the theme's yellow when a program asked for attention.
+/// The dots take terminal colours because those are chosen to read on a dark or light
+/// ground; the accent can be a dark gradient that disappears against a badge.
+fn render_row_icon(
+    props: &PaneProps<'_>,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let icon = render_row_icon_without_marker(props, appearance, app);
+    let theme = appearance.theme();
+    let transparent = ThemeFill::Solid(ColorU::transparent_black());
+    let (fill, border) = match props.marker {
+        TabMarker::None => return icon,
+        TabMarker::Working => (transparent, theme.sub_text_color(theme.background())),
+        TabMarker::Unseen => {
+            let cyan: ThemeFill = theme.terminal_colors().normal.cyan.into();
+            (cyan, transparent)
+        }
+        TabMarker::NeedsYou => {
+            let yellow: ThemeFill = theme.terminal_colors().normal.yellow.into();
+            (yellow, transparent)
+        }
+    };
+    let dot = ConstrainedBox::new(
+        Container::new(Empty::new().finish())
+            .with_background(fill)
+            .with_border(Border::all(1.5).with_border_fill(border))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+                TAB_MARKER_DOT_SIZE / 2.,
+            )))
+            .finish(),
+    )
+    .with_width(TAB_MARKER_DOT_SIZE)
+    .with_height(TAB_MARKER_DOT_SIZE)
+    .finish();
+    let mut stack = Stack::new().with_child(icon);
+    stack.add_positioned_overlay_child(
+        dot,
+        OffsetPositioning::offset_from_parent(
+            vec2f(TAB_MARKER_DOT_OVERHANG, -TAB_MARKER_DOT_OVERHANG),
+            ParentOffsetBounds::ParentByPosition,
+            ParentAnchor::TopRight,
+            ChildAnchor::TopRight,
+        ),
+    );
+    stack.finish()
+}
+
+/// LOCAL FORK: a row's icon: its project badge if it has one, else the icon for its kind.
+fn render_row_icon_without_marker(
+    props: &PaneProps<'_>,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let Some(badge) = &props.project_badge else {
+        return render_pane_icon_with_status(
+            resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
+            theme,
+        );
+    };
+    // The initials are the colour pulled halfway to the text colour, so that they read on
+    // the tinted square in a dark theme and in a light one.
+    let text_color = theme.main_text_color(theme.background()).into_solid();
+    let mix = |from: u8, to: u8| ((u16::from(from) + u16::from(to)) / 2) as u8;
+    let initials_color = ColorU::new(
+        mix(badge.color.r, text_color.r),
+        mix(badge.color.g, text_color.g),
+        mix(badge.color.b, text_color.b),
+        255,
+    );
+    ConstrainedBox::new(
+        Container::new(
+            Align::new(
+                Text::new_inline(
+                    badge.initials.clone(),
+                    appearance.ui_font_family(),
+                    PROJECT_BADGE_FONT_SIZE,
+                )
+                .with_style(Properties::default().weight(Weight::Bold))
+                .with_color(initials_color)
+                .finish(),
+            )
+            .finish(),
+        )
+        .with_background(ThemeFill::Solid(badge.color).with_opacity(PROJECT_BADGE_OPACITY))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+            PROJECT_BADGE_CORNER_RADIUS,
+        )))
+        .finish(),
+    )
+    .with_width(VERTICAL_TABS_ICON_SIZE)
+    .with_height(VERTICAL_TABS_ICON_SIZE)
+    .finish()
+}
+
 fn render_pane_icon_with_status(
     variant: IconWithStatusVariant,
     theme: &WarpTheme,
@@ -275,6 +384,25 @@ struct PaneGroupStateHandles {
     close: MouseStateHandle,
     action_buttons: MouseStateHandle,
 }
+
+/// LOCAL FORK: the choices for how long a tab goes unused before it moves into the Idle
+/// group, in the order the settings popup shows them.
+const IDLE_TABS_THRESHOLDS: [IdleTabsThreshold; 5] = [
+    IdleTabsThreshold::OneHour,
+    IdleTabsThreshold::FourHours,
+    IdleTabsThreshold::EightHours,
+    IdleTabsThreshold::OneDay,
+    IdleTabsThreshold::ThreeDays,
+];
+
+/// LOCAL FORK: the choices for how many recently used tabs stay out of the Idle group.
+const IDLE_TABS_KEEP_RECENT: [IdleTabsKeepRecent; 5] = [
+    IdleTabsKeepRecent::None,
+    IdleTabsKeepRecent::Four,
+    IdleTabsKeepRecent::Eight,
+    IdleTabsKeepRecent::Twelve,
+    IdleTabsKeepRecent::Sixteen,
+];
 
 /// Hover states for a tab group's container, header, chevron, kebab, and close button.
 #[derive(Clone, Default)]
@@ -392,8 +520,17 @@ fn render_pane_row_element(
         pane_rename_editor: _,
         is_pinned,
         container_is_hovered,
+        project_badge,
+        marker: _,
     } = props;
     let is_selected = is_active_tab && is_focused;
+    // LOCAL FORK: a tab with no colour of its own is tinted with its project's colour while
+    // it is the selected one, so that the active row stands out the way a coloured tab does.
+    let pane_color = pane_color.or_else(|| {
+        project_badge
+            .filter(|_| is_selected)
+            .map(|badge| ThemeFill::Solid(badge.color))
+    });
     let show_pin = FeatureFlag::PinnedTabs.is_enabled() && is_pinned && !container_is_hovered;
     let mut row = Hoverable::new(mouse_state, move |state| {
         // Hovered or selected rows always fully round; otherwise derive the
@@ -708,6 +845,14 @@ pub(super) struct VerticalTabsPanelState {
     show_pr_link_info_tooltip_mouse_state: MouseStateHandle,
     show_diff_stats_mouse_state: MouseStateHandle,
     show_details_on_hover_mouse_state: MouseStateHandle,
+    project_badges_mouse_state: MouseStateHandle,
+    group_idle_tabs_mouse_state: MouseStateHandle,
+    idle_tabs_threshold_mouse_states: [MouseStateHandle; IDLE_TABS_THRESHOLDS.len()],
+    idle_tabs_keep_recent_mouse_states: [MouseStateHandle; IDLE_TABS_KEEP_RECENT.len()],
+    /// Hover states for the Idle group, which is drawn like a tab group.
+    idle_tabs_mouse_states: TabGroupMouseStates,
+    /// Whether the Idle group hides its tabs. Not saved: it starts collapsed.
+    pub(super) idle_tabs_collapsed: bool,
     panel_right_click_mouse_state: MouseStateHandle,
     pub(super) show_settings_popup: bool,
 }
@@ -746,6 +891,12 @@ impl Default for VerticalTabsPanelState {
             show_pr_link_info_tooltip_mouse_state: Default::default(),
             show_diff_stats_mouse_state: Default::default(),
             show_details_on_hover_mouse_state: Default::default(),
+            project_badges_mouse_state: Default::default(),
+            group_idle_tabs_mouse_state: Default::default(),
+            idle_tabs_threshold_mouse_states: Default::default(),
+            idle_tabs_keep_recent_mouse_states: Default::default(),
+            idle_tabs_mouse_states: Default::default(),
+            idle_tabs_collapsed: true,
             panel_right_click_mouse_state: Default::default(),
             show_settings_popup: false,
         }
@@ -837,6 +988,57 @@ struct PaneProps<'a> {
     /// True when the tab container containing this pane is hovered.
     /// The pin icon is hidden when a tab is hovered.
     container_is_hovered: bool,
+    /// LOCAL FORK: the initials and colour shown in place of the terminal icon, when the
+    /// setting is on and this is a terminal with a name or folder to take them from.
+    project_badge: Option<ProjectBadge>,
+    /// LOCAL FORK: what the row's tab has to report while it is not the one in front. A row
+    /// for a single pane reports for that pane alone.
+    marker: TabMarker,
+}
+
+/// LOCAL FORK: see `crate::workspace::project_badge`.
+#[derive(Clone)]
+struct ProjectBadge {
+    initials: String,
+    color: ColorU,
+}
+
+impl ProjectBadge {
+    /// The badge for a terminal row: named for the tab or pane if the user named it, else
+    /// for the folder the session is in. A tab coloured by hand keeps that colour.
+    fn for_terminal_row(
+        typed: &TypedPane<'_>,
+        custom_title: Option<&str>,
+        hand_picked_color: Option<ThemeFill>,
+        app: &AppContext,
+    ) -> Option<Self> {
+        if !*TabSettings::as_ref(app).vertical_tabs_project_badges {
+            return None;
+        }
+        let TypedPane::Terminal(terminal_pane) = typed else {
+            return None;
+        };
+        let label = match custom_title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            Some(title) => title.to_owned(),
+            None => {
+                let working_directory = terminal_pane.terminal_view(app).as_ref(app).pwd()?;
+                Path::new(&working_directory)
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        Some(Self {
+            initials: project_initials(&label)?,
+            color: hand_picked_color.map_or_else(
+                || PROJECT_BADGE_COLORS[project_color_index(&label)],
+                ThemeFill::into_solid,
+            ),
+        })
+    }
 }
 
 struct PaneRowState {
@@ -1829,7 +2031,18 @@ fn render_groups(
             .collect()
     };
 
-    if visible_tabs.is_empty() {
+    // LOCAL FORK: tabs that have not been used for a while are listed in an Idle group at the
+    // bottom. A search looks through every tab, so its results stay in place.
+    let (visible_tabs, idle_tabs): (Vec<_>, Vec<_>) = if query.is_empty() {
+        let idle_tab_indices = workspace.idle_tab_indices(app);
+        visible_tabs
+            .into_iter()
+            .partition(|(tab_index, _)| !idle_tab_indices.contains(tab_index))
+    } else {
+        (visible_tabs, vec![])
+    };
+
+    if visible_tabs.is_empty() && idle_tabs.is_empty() {
         if query.is_empty() {
             return Empty::new().finish();
         } else {
@@ -1931,6 +2144,12 @@ fn render_groups(
         && show_before_indicator(workspace.hovered_tab_index, workspace.tabs.len(), None)
     {
         groups.add_child(render_vertical_tab_insertion_target(None, theme));
+    }
+
+    if !idle_tabs.is_empty() {
+        groups.add_child(render_idle_tabs_container(
+            state, workspace, &idle_tabs, app,
+        ));
     }
 
     // Prune stale badge mouse states for panes that no longer exist.
@@ -3168,6 +3387,209 @@ fn render_grouped_tab_container(
     SavePosition::new(positioned_container, &vtab_group_position_id(group_id)).finish()
 }
 
+/// LOCAL FORK: the Idle group, for tabs that have not been used for a while. It is drawn like
+/// a tab group (the same header, chevron slot and member indent) but is not one: which tabs
+/// are in it is worked out from their last-used times on every render, the tabs keep their
+/// places in `workspace.tabs`, and using one puts it back where it was in the list.
+fn render_idle_tabs_container(
+    state: &VerticalTabsPanelState,
+    workspace: &Workspace,
+    members: &[(usize, Option<Vec<PaneId>>)],
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let appearance = Appearance::as_ref(app);
+    let theme = appearance.theme();
+    let mouse_states = state.idle_tabs_mouse_states.clone();
+    let is_collapsed = state.idle_tabs_collapsed;
+
+    let resolved_mode = resolve_vertical_tabs_mode(app);
+    let needs_outer_horizontal_padding = uses_outer_group_container(match resolved_mode {
+        VerticalTabsResolvedMode::Panes => VerticalTabsDisplayGranularity::Panes,
+        VerticalTabsResolvedMode::FocusedSession | VerticalTabsResolvedMode::Summary => {
+            VerticalTabsDisplayGranularity::Tabs
+        }
+    });
+    let member_tab_spacing = match resolved_mode {
+        VerticalTabsResolvedMode::Panes => 0.,
+        VerticalTabsResolvedMode::FocusedSession | VerticalTabsResolvedMode::Summary => {
+            TABS_MODE_ITEM_SPACING
+        }
+    };
+
+    Hoverable::new(mouse_states.container.clone(), |hover_state| {
+        let mut content = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(member_tab_spacing);
+
+        // As for a tab group, the collage is only drawn when collapsed.
+        let collapsed_member_kinds = is_collapsed.then(|| {
+            workspace.compute_member_kinds(members.iter().map(|(tab_index, _)| *tab_index), app)
+        });
+        content.add_child(render_idle_tabs_header(
+            members.len(),
+            &mouse_states,
+            is_collapsed,
+            collapsed_member_kinds.as_deref(),
+            app,
+        ));
+
+        if !is_collapsed {
+            for (tab_index, filtered_pane_ids) in members {
+                // An idle tab is not a place to drop a pane: it is listed out of order, so
+                // the insertion targets around it would point at the wrong gaps.
+                let drag_state = TabGroupDragState {
+                    is_any_pane_dragging: false,
+                    insert_before_index: *tab_index,
+                    insert_after_index: None,
+                };
+                let tab_element = render_tab_group(
+                    state,
+                    workspace,
+                    *tab_index,
+                    &workspace.tabs[*tab_index],
+                    filtered_pane_ids.as_deref(),
+                    drag_state,
+                    true,
+                    app,
+                );
+                content.add_child(
+                    Container::new(tab_element)
+                        .with_padding(
+                            Padding::uniform(0.)
+                                .with_left(TAB_GROUP_MEMBER_INDENT)
+                                .with_right(TAB_GROUP_CONTENT_INSET),
+                        )
+                        .finish(),
+                );
+            }
+        }
+
+        let background = if hover_state.is_hovered() {
+            internal_colors::fg_overlay_1(theme)
+        } else {
+            ThemeFill::Solid(ColorU::transparent_black())
+        };
+        let mut padding = Padding::uniform(0.);
+        if needs_outer_horizontal_padding {
+            padding = Padding::uniform(GROUP_HORIZONTAL_PADDING);
+            if !is_collapsed {
+                padding = padding.with_bottom(GROUP_HORIZONTAL_PADDING + TAB_GROUP_CONTENT_INSET);
+            }
+        } else if !is_collapsed {
+            padding = padding.with_bottom(TAB_GROUP_CONTENT_INSET);
+        }
+
+        let mut container = Container::new(content.finish())
+            .with_padding(padding)
+            .with_background(background);
+        if needs_outer_horizontal_padding {
+            // The Idle group is always the last item, so it closes the list with a
+            // bottom divider as well as the top one.
+            container = container.with_border(
+                Border::new(1.)
+                    .with_sides(true, false, true, false)
+                    .with_border_fill(internal_colors::fg_overlay_1(theme)),
+            );
+        } else {
+            container = container
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(ROW_CORNER_RADIUS)));
+        }
+        container.finish()
+    })
+    .with_defer_events_to_children()
+    .finish()
+}
+
+/// The Idle group's header: the tab group header without a name to edit, a colour, or
+/// actions. Click toggles collapse.
+fn render_idle_tabs_header(
+    member_count: usize,
+    mouse_states: &TabGroupMouseStates,
+    is_collapsed: bool,
+    collapsed_member_kinds: Option<&[SummaryPaneKind]>,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let appearance = Appearance::as_ref(app);
+    let theme = appearance.theme();
+    let font_family = appearance.ui_font_family();
+    let main_text_color = theme.main_text_color(theme.background());
+    let sub_text_color = theme.sub_text_color(theme.background());
+
+    let icon = if is_collapsed {
+        let kinds = collapsed_member_kinds.unwrap_or(&[]);
+        render_group_member_icon_collage(kinds, VERTICAL_TABS_ICON_SIZE, appearance)
+    } else {
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(render_tab_group_header_icon_button(
+                WarpIcon::ChevronDown,
+                TAB_GROUP_ICON_SIZE,
+                main_text_color,
+                internal_colors::fg_overlay_2(theme),
+                mouse_states.chevron.clone(),
+                Some(WorkspaceAction::ToggleIdleTabsCollapsed),
+            ))
+            .finish()
+    };
+    let icon = ConstrainedBox::new(icon)
+        .with_width(VERTICAL_TABS_ICON_SIZE)
+        .with_height(VERTICAL_TABS_ICON_SIZE)
+        .finish();
+
+    let subtitle_text = if member_count == 1 {
+        "1 tab".to_string()
+    } else {
+        format!("{member_count} tabs")
+    };
+    let text_column = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_spacing(1.)
+        .with_child(
+            Text::new_inline("Idle", font_family, 12.)
+                .with_clip(ClipConfig::ellipsis())
+                .with_color(main_text_color.into())
+                .finish(),
+        )
+        .with_child(
+            Text::new_inline(subtitle_text, font_family, 10.)
+                .with_clip(ClipConfig::ellipsis())
+                .with_color(sub_text_color.into())
+                .finish(),
+        )
+        .finish();
+
+    let row = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(ICON_WITH_STATUS_GAP)
+        .with_child(icon)
+        .with_child(Shrinkable::new(1., text_column).finish())
+        .finish();
+
+    Hoverable::new(mouse_states.header.clone(), move |state| {
+        let mut container = Container::new(row)
+            .with_padding(Padding::uniform(GROUP_HORIZONTAL_PADDING))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(ROW_CORNER_RADIUS)))
+            .with_border(
+                Border::all(1.).with_border_fill(WarpThemeFill::Solid(ColorU::transparent_black())),
+            );
+        if state.is_hovered() {
+            container = container.with_background(internal_colors::fg_overlay_2(theme));
+        }
+        container.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .with_defer_events_to_children()
+    .on_click(|ctx, _, _| {
+        ctx.dispatch_typed_action(WorkspaceAction::ToggleIdleTabsCollapsed);
+    })
+    .finish()
+}
+
 fn render_group_header(props: GroupHeaderProps<'_>, app: &AppContext) -> Box<dyn Element> {
     let GroupHeaderProps {
         tab_index,
@@ -3338,10 +3760,7 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
     let theme = appearance.theme();
     let font_family = appearance.ui_font_family();
 
-    let icon = render_pane_icon_with_status(
-        resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
-        theme,
-    );
+    let icon = render_row_icon(&props, appearance, app);
 
     // Top-align the icon when there are multiple lines of content so it sits next to
     // the first line; center it for single-line rows (Settings, Notebook with no subtitle, etc.).
@@ -3722,6 +4141,32 @@ impl<'a> PaneProps<'a> {
             pane_configuration.title_secondary().trim(),
         );
 
+        let custom_vertical_tabs_title = include_custom_vertical_tabs_title
+            .then(|| pane_configuration.custom_vertical_tabs_title())
+            .flatten();
+        let marker = if is_active_tab {
+            TabMarker::None
+        } else {
+            let now = Instant::now();
+            match (display_granularity, &typed) {
+                (VerticalTabsDisplayGranularity::Panes, TypedPane::Terminal(terminal_pane)) => {
+                    terminal_pane
+                        .terminal_view(app)
+                        .as_ref(app)
+                        .tab_activity()
+                        .marker(now)
+                }
+                (VerticalTabsDisplayGranularity::Panes, _) => TabMarker::None,
+                (VerticalTabsDisplayGranularity::Tabs, _) => pane_group.tab_marker(now, app),
+            }
+        };
+        let project_badge = ProjectBadge::for_terminal_row(
+            &typed,
+            custom_vertical_tabs_title.or(display_title_override.as_deref()),
+            pane_row_state.pane_color,
+            app,
+        );
+
         Some(Self {
             pane_id,
             pane_group_id,
@@ -3756,6 +4201,8 @@ impl<'a> PaneProps<'a> {
             pane_rename_editor,
             is_pinned,
             container_is_hovered,
+            project_badge,
+            marker,
         })
     }
 
@@ -4456,12 +4903,7 @@ fn render_summary_tab_item(
     let sub_text_color = theme.sub_text_color(theme.background());
     let icon = summary_pane_kind_icons
         .map(|icons| render_summary_pane_kind_icons(icons, VERTICAL_TABS_ICON_SIZE, appearance))
-        .unwrap_or_else(|| {
-            render_pane_icon_with_status(
-                resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
-                theme,
-            )
-        });
+        .unwrap_or_else(|| render_row_icon(&props, appearance, app));
 
     let mut text_col = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
@@ -5471,6 +5913,8 @@ pub(super) fn render_settings_popup(
     let show_details_on_hover = *TabSettings::as_ref(app)
         .vertical_tabs_show_details_on_hover
         .value();
+    let group_idle_tabs = *TabSettings::as_ref(app).group_idle_tabs.value();
+    let idle_tabs_threshold = *TabSettings::as_ref(app).idle_tabs_threshold.value();
     let show_tab_item_section = matches!(current_granularity, VerticalTabsDisplayGranularity::Tabs)
         && FeatureFlag::VerticalTabsSummaryMode.is_enabled();
     let show_focused_session_controls = !matches!(
@@ -5813,6 +6257,101 @@ pub(super) fn render_settings_popup(
         appearance,
         theme,
     ));
+
+    // LOCAL FORK: project badges, then the Idle group.
+    popup_col.add_child(render_show_toggle_option(
+        "Project badges",
+        *TabSettings::as_ref(app)
+            .vertical_tabs_project_badges
+            .value(),
+        state.project_badges_mouse_state.clone(),
+        WorkspaceAction::ToggleVerticalTabsProjectBadges,
+        None,
+        appearance,
+        theme,
+    ));
+    popup_col.add_child(make_divider(theme));
+    popup_col.add_child(render_show_toggle_option(
+        "Group idle tabs",
+        group_idle_tabs,
+        state.group_idle_tabs_mouse_state.clone(),
+        WorkspaceAction::ToggleGroupIdleTabs,
+        None,
+        appearance,
+        theme,
+    ));
+    if group_idle_tabs {
+        let idle_tabs_keep_recent = *TabSettings::as_ref(app).idle_tabs_keep_recent.value();
+        let threshold_segments = IDLE_TABS_THRESHOLDS
+            .into_iter()
+            .zip(state.idle_tabs_threshold_mouse_states.iter())
+            .map(|(threshold, mouse_state)| {
+                render_popup_small_segment(
+                    threshold.label(),
+                    threshold == idle_tabs_threshold,
+                    mouse_state.clone(),
+                    WorkspaceAction::SetIdleTabsThreshold(threshold),
+                    appearance,
+                    theme,
+                )
+            })
+            .collect();
+        let keep_recent_segments = IDLE_TABS_KEEP_RECENT
+            .into_iter()
+            .zip(state.idle_tabs_keep_recent_mouse_states.iter())
+            .map(|(keep_recent, mouse_state)| {
+                render_popup_small_segment(
+                    keep_recent.label(),
+                    keep_recent == idle_tabs_keep_recent,
+                    mouse_state.clone(),
+                    WorkspaceAction::SetIdleTabsKeepRecent(keep_recent),
+                    appearance,
+                    theme,
+                )
+            })
+            .collect();
+        for (label, segments) in [
+            ("Idle after", threshold_segments),
+            ("Always keep most recent", keep_recent_segments),
+        ] {
+            let segments: Vec<Box<dyn Element>> = segments;
+            popup_col.add_child(
+                Container::new(
+                    Text::new_inline(
+                        label.to_string(),
+                        appearance.ui_font_family(),
+                        SETTINGS_POPUP_MENU_ITEM_FONT_SIZE,
+                    )
+                    .with_color(sub_text.into())
+                    .finish(),
+                )
+                .with_horizontal_padding(16.)
+                .with_margin_top(4.)
+                .with_margin_bottom(4.)
+                .finish(),
+            );
+            let mut row = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center);
+            for segment in segments {
+                row.add_child(Expanded::new(1., segment).finish());
+            }
+            popup_col.add_child(
+                Container::new(
+                    Container::new(row.finish())
+                        .with_uniform_padding(4.)
+                        .with_background(internal_colors::fg_overlay_2(theme))
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+                            SETTINGS_POPUP_CORNER_RADIUS,
+                        )))
+                        .finish(),
+                )
+                .with_horizontal_padding(16.)
+                .with_padding_bottom(4.)
+                .finish(),
+            );
+        }
+    }
     EventHandler::new(
         ConstrainedBox::new(
             Container::new(popup_col.finish())
@@ -6123,6 +6662,47 @@ fn render_popup_segment(
     })
     .on_click(move |ctx, _, _| {
         ctx.dispatch_typed_action(WorkspaceAction::SetVerticalTabsViewMode(mode));
+    })
+    .with_cursor(Cursor::PointingHand)
+    .finish()
+}
+
+/// One choice in one of the settings popup's Idle group controls. Styled as
+/// `render_popup_text_segment`, in a smaller size so that five fit the popup.
+fn render_popup_small_segment(
+    label: &'static str,
+    is_selected: bool,
+    mouse_state: MouseStateHandle,
+    action: WorkspaceAction,
+    appearance: &Appearance,
+    theme: &WarpTheme,
+) -> Box<dyn Element> {
+    let main_text = theme.main_text_color(theme.background());
+    let sub_text = theme.sub_text_color(theme.background());
+    Hoverable::new(mouse_state, move |hover_state| {
+        let background = if is_selected {
+            internal_colors::fg_overlay_3(theme)
+        } else if hover_state.is_hovered() {
+            internal_colors::fg_overlay_1(theme)
+        } else {
+            ThemeFill::Solid(ColorU::transparent_black())
+        };
+
+        Container::new(
+            Align::new(
+                Text::new_inline(label, appearance.ui_font_family(), 12.)
+                    .with_color(if is_selected { main_text } else { sub_text }.into())
+                    .finish(),
+            )
+            .finish(),
+        )
+        .with_background(background)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_vertical_padding(2.)
+        .finish()
+    })
+    .on_click(move |ctx, _, _| {
+        ctx.dispatch_typed_action(action.clone());
     })
     .with_cursor(Cursor::PointingHand)
     .finish()
@@ -6874,10 +7454,7 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
     let font_family = appearance.ui_font_family();
     let has_indicator = props.typed.badge(app).is_some() || has_unread_activity(&props.typed, app);
 
-    let icon = render_pane_icon_with_status(
-        resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
-        theme,
-    );
+    let icon = render_row_icon(&props, appearance, app);
 
     let primary_info = *TabSettings::as_ref(app).vertical_tabs_primary_info.value();
     let compact_subtitle = resolve_compact_subtitle(

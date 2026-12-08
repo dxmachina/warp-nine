@@ -40,6 +40,7 @@ use anyhow::Result;
 use autoupdate::AutoupdateStage;
 #[cfg(target_os = "macos")]
 use command::blocking::Command;
+use instant::Instant;
 use itertools::Itertools;
 use lazy_static::lazy_static;
 use parking_lot::FairMutex;
@@ -236,10 +237,11 @@ use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, fla
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
 use crate::tab::{
-    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, MOVE_TO_GROUP_LABEL, NewSessionMenuItem,
-    PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
-    TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState, TabComponent, TabData,
-    color_picker_menu_items, tab_position_id, uses_vertical_tabs,
+    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, IdleTabExemptions, MOVE_TO_GROUP_LABEL,
+    NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT,
+    TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState,
+    TabComponent, TabData, color_picker_menu_items, idle_tab_indices, tab_position_id,
+    unix_time_now, uses_vertical_tabs,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -352,6 +354,7 @@ use crate::workspace::header_toolbar_editor::{HeaderToolbarEditorEvent, HeaderTo
 use crate::workspace::header_toolbar_item::HeaderToolbarItemKind;
 use crate::workspace::one_time_modal_model::OneTimeModalModel;
 use crate::workspace::sync_inputs::SyncedInputState;
+use crate::workspace::tab_activity::TabMarker;
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
 use crate::workspace::tab_settings::TabCloseButtonPosition;
 use crate::workspace::toast_stack::{
@@ -415,6 +418,12 @@ const UPDATE_READY_TEXT: &str = "Update Warp";
 /// How long after a window is restored its background tabs' terminals start being built,
 /// leaving the active tab's shell to start on its own first.
 const DEFERRED_TABS_WARM_UP_DELAY: Duration = Duration::from_secs(1);
+/// LOCAL FORK: how often the Idle group is brought up to date (see
+/// `Workspace::schedule_idle_tabs_refresh`).
+const IDLE_TABS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+/// LOCAL FORK: how often tab markers are brought up to date (see
+/// `Workspace::schedule_tab_markers_refresh`).
+const TAB_MARKERS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The gap between building one restored background tab's terminals and the next.
 const DEFERRED_TAB_WARM_UP_INTERVAL: Duration = Duration::from_millis(100);
@@ -793,6 +802,9 @@ pub struct Workspace {
     /// Tracks tab activation order (most-recently-used first).
     /// Each entry is the `pane_group.id()` of the corresponding tab.
     tab_mru_order: Vec<EntityId>,
+    /// LOCAL FORK: each tab's marker as of the last refresh, to tell when the tab list needs
+    /// redrawing (see `refresh_tab_markers`).
+    tab_markers: Vec<TabMarker>,
     /// Set while a window's saved tabs are being added, which activates each one in turn;
     /// their deferred terminals are only built once the restored active tab is activated.
     restoring_tabs: bool,
@@ -2503,6 +2515,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab_index: 0,
             tab_mru_order: Vec::new(),
+            tab_markers: Vec::new(),
             restoring_tabs: false,
             hovered_tab_index: None,
             tab_bar_hover_state: Default::default(),
@@ -2622,6 +2635,12 @@ impl Workspace {
         WorkspaceRegistry::handle(ctx).update(ctx, |registry, _| {
             registry.register(window_id, weak_handle);
         });
+
+        // A unit test's app has no use for a timer that never stops.
+        if !cfg!(test) {
+            ws.schedule_idle_tabs_refresh(ctx);
+            ws.schedule_tab_markers_refresh(ctx);
+        }
 
         ws
     }
@@ -2752,6 +2771,10 @@ impl Workspace {
             }
             | TabSettingsChangedEvent::VerticalTabsShowPrLink { .. }
             | TabSettingsChangedEvent::VerticalTabsShowDiffStats { .. }
+            | TabSettingsChangedEvent::VerticalTabsProjectBadges { .. }
+            | TabSettingsChangedEvent::GroupIdleTabs { .. }
+            | TabSettingsChangedEvent::IdleTabsThreshold { .. }
+            | TabSettingsChangedEvent::IdleTabsKeepRecent { .. }
             | TabSettingsChangedEvent::HideTitleBarSearchBarInVerticalTabs { .. } => {
                 ctx.notify();
             }
@@ -2883,6 +2906,11 @@ impl Workspace {
                         // feature is enabled.
                         if FeatureFlag::PinnedTabs.is_enabled() {
                             self.tabs[tab_index].pinned = saved_tab.pinned;
+                        }
+                        // A session saved before last-used times were recorded counts
+                        // every tab as used now.
+                        if let Some(last_used_at) = saved_tab.last_used_at {
+                            self.tabs[tab_index].last_used_at = last_used_at;
                         }
                         // Drop the group reference if the group itself didn't restore.
                         self.tabs[tab_index].group_id = saved_tab
@@ -3460,6 +3488,32 @@ impl Workspace {
         self.show_tab_bar_overflow_menu
     }
 
+    /// Backdates a tab, so that a scripted run can show the Idle group without waiting hours.
+    #[cfg(feature = "integration_tests")]
+    pub fn set_tab_last_used_at(&mut self, tab_index: usize, last_used_at: i64) {
+        if let Some(tab) = self.tabs.get_mut(tab_index) {
+            tab.last_used_at = last_used_at;
+        }
+    }
+
+    /// Makes a tab's terminals report output or a request for attention, so that a scripted
+    /// run can show the tab markers. `TabMarker::Unseen` is output that has since gone
+    /// quiet, which only time can produce: record `Working` and wait.
+    #[cfg(feature = "integration_tests")]
+    pub fn record_tab_activity(&self, tab_index: usize, marker: TabMarker, ctx: &AppContext) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        for terminal_view in tab.pane_group.as_ref(ctx).terminal_views(ctx) {
+            let activity = terminal_view.as_ref(ctx).tab_activity();
+            match marker {
+                TabMarker::None => activity.mark_seen(),
+                TabMarker::Working | TabMarker::Unseen => activity.record_output(),
+                TabMarker::NeedsYou => activity.record_attention_request(),
+            }
+        }
+    }
+
     #[cfg(feature = "integration_tests")]
     pub fn is_command_search_open(&self) -> bool {
         self.current_workspace_state.is_command_search_open
@@ -3648,6 +3702,15 @@ impl Workspace {
 
         self.active_tab_index = index;
 
+        // LOCAL FORK: using a tab takes it out of the Idle group. While tabs are being
+        // restored each one is activated as it is added, which is not the user's doing.
+        if !self.restoring_tabs
+            && let Some(tab) = self.tabs.get_mut(index)
+        {
+            tab.last_used_at = unix_time_now();
+            tab.pane_group.as_ref(ctx).mark_tab_activity_seen(ctx);
+        }
+
         if !self.restoring_tabs
             && let Some(tab) = self.tabs.get(index)
         {
@@ -3696,6 +3759,95 @@ impl Workspace {
         });
 
         self.update_active_session(ctx);
+    }
+
+    /// LOCAL FORK: once a minute, records that the active tab is in use and redraws, so that
+    /// a tab left behind starts counting from when it was left and tabs move into the Idle
+    /// group as their time comes, without waiting for some other redraw.
+    fn schedule_idle_tabs_refresh(&mut self, ctx: &mut ViewContext<Self>) {
+        ctx.spawn(
+            async move { warpui::r#async::Timer::after(IDLE_TABS_REFRESH_INTERVAL).await },
+            |me, _, ctx| {
+                let active_tab_index = me.active_tab_index;
+                if let Some(tab) = me.tabs.get_mut(active_tab_index) {
+                    tab.last_used_at = unix_time_now();
+                }
+                if *TabSettings::as_ref(ctx).group_idle_tabs && me.vertical_tabs_panel_open {
+                    ctx.notify();
+                }
+                me.schedule_idle_tabs_refresh(ctx);
+            },
+        );
+    }
+
+    /// LOCAL FORK: the tabs the vertical tabs panel shows in its Idle group, in tab order
+    /// (see `crate::tab::idle_tab_indices` for the rule). Empty when the setting is off.
+    pub(super) fn idle_tab_indices(&self, ctx: &AppContext) -> Vec<usize> {
+        let settings = TabSettings::as_ref(ctx);
+        if !*settings.group_idle_tabs {
+            return vec![];
+        }
+        let now = Instant::now();
+        let tabs: Vec<(i64, IdleTabExemptions)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(tab_index, tab)| {
+                let exemptions = IdleTabExemptions {
+                    is_active: tab_index == self.active_tab_index,
+                    is_pinned: FeatureFlag::PinnedTabs.is_enabled() && tab.pinned,
+                    is_in_group: tab.group_id.is_some(),
+                    wants_the_user: tab
+                        .pane_group
+                        .as_ref(ctx)
+                        .tab_marker(now, ctx)
+                        .wants_the_user(),
+                };
+                (tab.last_used_at, exemptions)
+            })
+            .collect();
+        idle_tab_indices(
+            &tabs,
+            unix_time_now(),
+            settings.idle_tabs_threshold.value().seconds(),
+            settings.idle_tabs_keep_recent.value().count(),
+        )
+    }
+
+    /// LOCAL FORK: about once a second, clears the markers of the tab in front (the user
+    /// is looking at it) and redraws the tab list if any other tab's marker has changed.
+    /// The terminals only record what happened; nothing tells the workspace when a marker
+    /// should appear or fade, so it looks.
+    fn schedule_tab_markers_refresh(&mut self, ctx: &mut ViewContext<Self>) {
+        ctx.spawn(
+            async move { warpui::r#async::Timer::after(TAB_MARKERS_REFRESH_INTERVAL).await },
+            |me, _, ctx| {
+                me.refresh_tab_markers(ctx);
+                me.schedule_tab_markers_refresh(ctx);
+            },
+        );
+    }
+
+    fn refresh_tab_markers(&mut self, ctx: &mut ViewContext<Self>) {
+        let now = Instant::now();
+        let markers: Vec<TabMarker> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(tab_index, tab)| {
+                let pane_group = tab.pane_group.as_ref(ctx);
+                if tab_index == self.active_tab_index {
+                    pane_group.mark_tab_activity_seen(ctx);
+                    TabMarker::None
+                } else {
+                    pane_group.tab_marker(now, ctx)
+                }
+            })
+            .collect();
+        if markers != self.tab_markers {
+            self.tab_markers = markers;
+            ctx.notify();
+        }
     }
 
     fn schedule_deferred_tab_warm_up(&mut self, delay: Duration, ctx: &mut ViewContext<Self>) {
@@ -8867,6 +9019,11 @@ impl Workspace {
                     // enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                         && self.tabs.get(tab_index).is_some_and(|tab| tab.pinned),
+                    last_used_at: if tab_index == self.active_tab_index {
+                        Some(unix_time_now())
+                    } else {
+                        self.tabs.get(tab_index).map(|tab| tab.last_used_at)
+                    },
                 }
             })
             .filter(|tab| {
@@ -14079,8 +14236,18 @@ impl Workspace {
         group_id: TabGroupId,
         ctx: &AppContext,
     ) -> Vec<SummaryPaneKind> {
+        self.compute_member_kinds(group_member_indices(&self.tabs, group_id), ctx)
+    }
+
+    /// The pane kinds shown in a collapsed group's icon collage, for the tabs at
+    /// `tab_indices`: a real tab group's members, or the Idle group's.
+    fn compute_member_kinds(
+        &self,
+        tab_indices: impl IntoIterator<Item = usize>,
+        ctx: &AppContext,
+    ) -> Vec<SummaryPaneKind> {
         let mut kinds: Vec<SummaryPaneKind> = Vec::new();
-        for idx in group_member_indices(&self.tabs, group_id) {
+        for idx in tab_indices {
             let tab = &self.tabs[idx];
             let pane_group = tab.pane_group.as_ref(ctx);
             let pane_kinds: Vec<(EntityId, SummaryPaneKind)> = pane_group
@@ -17896,6 +18063,41 @@ impl TypedActionView for Workspace {
                 });
                 ctx.notify();
             }
+            ToggleVerticalTabsProjectBadges => {
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let new_value = !*settings.vertical_tabs_project_badges.value();
+                    let _ = settings
+                        .vertical_tabs_project_badges
+                        .set_value(new_value, ctx);
+                });
+                ctx.notify();
+            }
+            ToggleGroupIdleTabs => {
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let new_value = !*settings.group_idle_tabs.value();
+                    let _ = settings.group_idle_tabs.set_value(new_value, ctx);
+                });
+                ctx.notify();
+            }
+            SetIdleTabsThreshold(threshold) => {
+                let threshold = *threshold;
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let _ = settings.idle_tabs_threshold.set_value(threshold, ctx);
+                });
+                ctx.notify();
+            }
+            SetIdleTabsKeepRecent(keep_recent) => {
+                let keep_recent = *keep_recent;
+                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let _ = settings.idle_tabs_keep_recent.set_value(keep_recent, ctx);
+                });
+                ctx.notify();
+            }
+            ToggleIdleTabsCollapsed => {
+                self.vertical_tabs_panel.idle_tabs_collapsed =
+                    !self.vertical_tabs_panel.idle_tabs_collapsed;
+                ctx.notify();
+            }
             // LOCAL FORK: the agent management view was removed with the agent.
             ToggleAgentManagementView => {}
             OpenAgentManagementView => {}
@@ -17913,6 +18115,23 @@ impl TypedActionView for Workspace {
             }
             OpenFilePath { path } => {
                 ctx.open_file_path(path);
+            }
+            OpenActiveSessionFolder => {
+                let path = self
+                    .active_tab_pane_group()
+                    .as_ref(ctx)
+                    .active_session_path(ctx);
+                match path {
+                    Some(path) => ctx.open_file_path(&path),
+                    None => {
+                        let toast = DismissibleToast::default(
+                            "This tab has no local folder to open.".to_string(),
+                        );
+                        self.toast_stack.update(ctx, |toast_stack, ctx| {
+                            toast_stack.add_ephemeral_toast(toast, ctx)
+                        });
+                    }
+                }
             }
             // LOCAL FORK: agent-mode panes, the cloud agent setup guide and the AI
             // assistant panel were removed with the agent.

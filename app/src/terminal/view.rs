@@ -356,6 +356,7 @@ use crate::view_components::find::{Event as FindEvent, Find, FindDirection, Find
 use crate::view_components::{DismissibleToast, ToastFlavor};
 use crate::workflows::workflow::Workflow;
 use crate::workspace::sync_inputs::SyncedInputState;
+use crate::workspace::tab_activity::TabActivity;
 use crate::workspace::{CommandSearchOptions, OneTimeModalModel, ToastStack, WorkspaceAction};
 use crate::workspaces::user_workspaces::{UserWorkspaces, UserWorkspacesEvent};
 use crate::{ActiveSession as WindowActiveSession, safe_warn};
@@ -1833,6 +1834,9 @@ pub struct TerminalView {
     /// [`WAKEUP_AFTER_QUIET_PERIOD`]). Not while find or a block filter re-scans the output on
     /// every wakeup.
     quick_wakeups: Arc<AtomicBool>,
+    /// LOCAL FORK: output and requests for attention since this terminal's tab was last in
+    /// front, for the marker on its tab.
+    tab_activity: TabActivity,
 
     hovered_block_index: Option<BlockIndex>,
 
@@ -2917,6 +2921,7 @@ impl TerminalView {
             block_filter_editor,
             active_filter_editor_block_index: None,
             quick_wakeups,
+            tab_activity: TabActivity::default(),
             rich_content_views: Vec::new(),
             block_onboarding_active: false,
             onboarding_prompt_block: None,
@@ -3916,6 +3921,11 @@ impl TerminalView {
         }
     }
 
+    /// LOCAL FORK: see [`TabActivity`].
+    pub fn tab_activity(&self) -> &TabActivity {
+        &self.tab_activity
+    }
+
     pub fn is_long_running(&self) -> bool {
         let model = self.model.lock();
         model
@@ -4399,11 +4409,20 @@ impl TerminalView {
         }
 
         // For simplicity, we simply rescan the entire block for block filter matches.
-        let has_active_filter = {
+        let (has_active_filter, is_command_running) = {
             let mut model = self.model.lock();
             model.block_list_mut().maybe_refilter_active_block_output();
-            model.block_list().active_block().has_active_filter()
+            let active_block = model.block_list().active_block();
+            (
+                active_block.has_active_filter(),
+                active_block.is_active_and_long_running(),
+            )
         };
+        // Output at the prompt (the shell starting, the prompt redrawing) is not something
+        // to point the user at; output from a running command is.
+        if is_command_running {
+            self.tab_activity.record_output();
+        }
         self.quick_wakeups
             .store(!is_find_bar_open && !has_active_filter, Ordering::Relaxed);
 
@@ -5701,6 +5720,7 @@ impl TerminalView {
             ModelEvent::CursorBlinkingChange(_) => {}
             ModelEvent::MouseCursorDirty => {}
             ModelEvent::Bell => {
+                self.tab_activity.record_attention_request();
                 if *TerminalSettings::as_ref(ctx).use_audible_bell
                     && let Err(e) = AudibleBell::as_ref(ctx).ring()
                 {
@@ -6571,6 +6591,7 @@ impl TerminalView {
             // participants so their footers matched the sharer's.
             ModelEvent::AgentTaggedInChanged { .. } => {}
             ModelEvent::PluggableNotification { title, body } => {
+                self.tab_activity.record_attention_request();
                 if self.is_navigated_away_from_window(ctx) {
                     let notification_title =
                         title.clone().unwrap_or_else(|| "Notification".to_string());

@@ -456,6 +456,127 @@ settings::macros::implement_setting_for_enum!(
     description: "Subtitle shown on compact vertical tabs.",
 );
 
+/// LOCAL FORK: how long a tab goes unused before the vertical tabs panel moves it into the
+/// Idle group.
+#[derive(
+    Default,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialEq,
+    Copy,
+    Clone,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[schemars(
+    description = "How long a tab goes unused before it moves into the Idle group.",
+    rename_all = "snake_case"
+)]
+pub enum IdleTabsThreshold {
+    OneHour,
+    FourHours,
+    #[default]
+    EightHours,
+    OneDay,
+    ThreeDays,
+}
+
+impl IdleTabsThreshold {
+    pub fn seconds(self) -> i64 {
+        const HOUR: i64 = 60 * 60;
+        match self {
+            Self::OneHour => HOUR,
+            Self::FourHours => 4 * HOUR,
+            Self::EightHours => 8 * HOUR,
+            Self::OneDay => 24 * HOUR,
+            Self::ThreeDays => 72 * HOUR,
+        }
+    }
+
+    /// Short label for the panel's settings popup.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OneHour => "1h",
+            Self::FourHours => "4h",
+            Self::EightHours => "8h",
+            Self::OneDay => "1d",
+            Self::ThreeDays => "3d",
+        }
+    }
+}
+
+settings::macros::implement_setting_for_enum!(
+    IdleTabsThreshold,
+    TabSettings,
+    SupportedPlatforms::ALL,
+    SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+    surface: settings::SettingSurfaces::GUI,
+    private: false,
+    toml_path: "appearance.vertical_tabs.idle_tabs_after",
+    description: "How long a tab goes unused before it moves into the Idle group.",
+);
+
+/// LOCAL FORK: how many of the most recently used tabs stay out of the Idle group however
+/// long they have gone unused.
+#[derive(
+    Default,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialEq,
+    Copy,
+    Clone,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[schemars(
+    description = "How many of the most recently used tabs stay out of the Idle group.",
+    rename_all = "snake_case"
+)]
+pub enum IdleTabsKeepRecent {
+    None,
+    Four,
+    #[default]
+    Eight,
+    Twelve,
+    Sixteen,
+}
+
+impl IdleTabsKeepRecent {
+    pub fn count(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Four => 4,
+            Self::Eight => 8,
+            Self::Twelve => 12,
+            Self::Sixteen => 16,
+        }
+    }
+
+    /// Short label for the panel's settings popup.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "0",
+            Self::Four => "4",
+            Self::Eight => "8",
+            Self::Twelve => "12",
+            Self::Sixteen => "16",
+        }
+    }
+}
+
+settings::macros::implement_setting_for_enum!(
+    IdleTabsKeepRecent,
+    TabSettings,
+    SupportedPlatforms::ALL,
+    SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+    surface: settings::SettingSurfaces::GUI,
+    private: false,
+    toml_path: "appearance.vertical_tabs.idle_tabs_keep_recent",
+    description: "How many of the most recently used tabs stay out of the Idle group.",
+);
+
 define_settings_group!(TabSettings, settings: [
     show_indicators: ShowIndicatorsButton {
         type: bool,
@@ -572,6 +693,28 @@ define_settings_group!(TabSettings, settings: [
         toml_path: "appearance.vertical_tabs.show_details_on_hover",
         description: "Whether to show a details sidecar when hovering over a vertical tab.",
     },
+    vertical_tabs_project_badges: VerticalTabsProjectBadges {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.vertical_tabs.project_badges",
+        description: "Whether a terminal tab in the vertical tabs panel shows its project's initials on a colour of its own, instead of the terminal icon.",
+    },
+    group_idle_tabs: GroupIdleTabs {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "appearance.vertical_tabs.group_idle_tabs",
+        description: "Whether the vertical tabs panel moves tabs that have not been used for a while into an Idle group.",
+    },
+    idle_tabs_threshold: IdleTabsThreshold,
+    idle_tabs_keep_recent: IdleTabsKeepRecent,
     header_toolbar_chip_selection: HeaderToolbarChipSelection,
     new_tab_placement: NewTabPlacement,
     workspace_decoration_visibility: WorkspaceDecorationVisibility,

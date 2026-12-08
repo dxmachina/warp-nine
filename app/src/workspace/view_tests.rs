@@ -3289,3 +3289,102 @@ fn test_pin_tab_on_grouped_tab_extracts_then_pins() {
 // LOCAL FORK: `test_tools_panel_warp_drive_toggle_updates_available_views` covered the
 // Appearance page's "Warp Drive" tools-panel toggle. Both the toggle and the tab went with
 // the Warp Drive browser.
+
+#[test]
+fn test_open_folder_is_not_offered_without_a_known_local_directory() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+
+        workspace.update(&mut app, |workspace, ctx| {
+            // A session that has not reported a working directory has no folder to open.
+            assert_eq!(
+                workspace
+                    .active_tab_pane_group()
+                    .as_ref(ctx)
+                    .active_session_path(ctx),
+                None
+            );
+
+            let index = workspace.active_tab_index;
+            let menu_items = workspace.tabs[index].menu_items(
+                index,
+                workspace.tabs.len(),
+                &workspace.tab_groups,
+                false,
+                false,
+                false,
+                ctx,
+            );
+            assert!(!menu_items.iter().any(|item| matches!(
+                item,
+                MenuItem::Item(fields)
+                    if fields.label() == crate::tab::OPEN_FOLDER_IN_FILE_MANAGER_LABEL
+            )));
+
+            // The keybinding's action reports that instead of opening anything.
+            workspace.handle_action(&WorkspaceAction::OpenActiveSessionFolder, ctx);
+        });
+    })
+}
+
+#[test]
+fn test_unused_tabs_are_idle_until_used_again() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.add_terminal_tab(false, ctx);
+            workspace.add_terminal_tab(false, ctx);
+            assert_eq!(workspace.tabs.len(), 3);
+            workspace.handle_action(&WorkspaceAction::ActivateTab(0), ctx);
+
+            // Freshly used tabs are not idle.
+            assert_eq!(workspace.idle_tab_indices(ctx), Vec::<usize>::new());
+
+            // With the default of eight recent tabs kept, three old tabs all stay out.
+            let two_days_ago = crate::tab::unix_time_now() - 2 * 24 * 60 * 60;
+            for tab in workspace.tabs.iter_mut() {
+                tab.last_used_at = two_days_ago;
+            }
+            assert_eq!(workspace.idle_tab_indices(ctx), Vec::<usize>::new());
+            workspace.handle_action(
+                &WorkspaceAction::SetIdleTabsKeepRecent(
+                    crate::workspace::tab_settings::IdleTabsKeepRecent::None,
+                ),
+                ctx,
+            );
+
+            // Tabs 1 and 2 were last used two days ago; so was the active tab, which is
+            // never idle.
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![1, 2]);
+
+            // A pinned tab stays out.
+            workspace.tabs[2].pinned = true;
+            let pinned_tabs_enabled = FeatureFlag::PinnedTabs.is_enabled();
+            assert_eq!(
+                workspace.idle_tab_indices(ctx),
+                if pinned_tabs_enabled {
+                    vec![1]
+                } else {
+                    vec![1, 2]
+                }
+            );
+            workspace.tabs[2].pinned = false;
+
+            // Using an idle tab takes it out of the group. The tab left behind keeps its old
+            // time here; in the app a once-a-minute tick keeps the active tab's time current.
+            workspace.handle_action(&WorkspaceAction::ActivateTab(1), ctx);
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![0, 2]);
+            workspace.handle_action(&WorkspaceAction::ActivateTab(2), ctx);
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![0]);
+
+            // Turning the setting off empties the group.
+            workspace.handle_action(&WorkspaceAction::ToggleGroupIdleTabs, ctx);
+            assert_eq!(workspace.idle_tab_indices(ctx), Vec::<usize>::new());
+        });
+    })
+}

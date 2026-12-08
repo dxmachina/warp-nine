@@ -374,6 +374,7 @@ diesel::table! {
         color -> Nullable<Text>,
         tab_group_id -> Nullable<Integer>,
         pinned -> Bool,
+        last_used_at -> Nullable<BigInt>,
     }
 }
 

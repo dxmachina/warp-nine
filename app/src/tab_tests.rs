@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::tab_group_menu_entry_flags;
+use super::{IdleTabExemptions, idle_tab_indices, tab_group_menu_entry_flags};
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
 
 /// Build a `tab_groups` map containing exactly the given group ids.
@@ -88,4 +88,95 @@ fn move_to_group_only_shown_when_other_groups_exist() {
     // Ungrouped tab with an existing group: offer "Move to group".
     let (_n, move_ungrouped, _r) = tab_group_menu_entry_flags(None, &groups(&[other]), false);
     assert!(move_ungrouped);
+}
+
+const HOUR: i64 = 60 * 60;
+
+fn unexempt(last_used_at: i64) -> (i64, IdleTabExemptions) {
+    (last_used_at, IdleTabExemptions::default())
+}
+
+#[test]
+fn a_tab_goes_idle_only_after_the_threshold() {
+    let tabs = [unexempt(1_000)];
+    assert_eq!(idle_tab_indices(&tabs, 1_000, HOUR, 0), Vec::<usize>::new());
+    assert_eq!(
+        idle_tab_indices(&tabs, 1_000 + HOUR - 1, HOUR, 0),
+        Vec::<usize>::new()
+    );
+    assert_eq!(idle_tab_indices(&tabs, 1_000 + HOUR, HOUR, 0), vec![0]);
+    // A clock that went backwards must not make a tab idle.
+    assert_eq!(
+        idle_tab_indices(&[unexempt(5_000)], 1_000, HOUR, 0),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn exempt_tabs_never_go_idle() {
+    let now = 10 * 24 * HOUR;
+    for exemptions in [
+        IdleTabExemptions {
+            is_active: true,
+            ..Default::default()
+        },
+        IdleTabExemptions {
+            is_pinned: true,
+            ..Default::default()
+        },
+        IdleTabExemptions {
+            is_in_group: true,
+            ..Default::default()
+        },
+        IdleTabExemptions {
+            wants_the_user: true,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            idle_tab_indices(&[(0, exemptions)], now, HOUR, 0),
+            Vec::<usize>::new()
+        );
+    }
+    assert_eq!(idle_tab_indices(&[unexempt(0)], now, HOUR, 0), vec![0]);
+}
+
+#[test]
+fn the_most_recently_used_tabs_stay_out_after_a_night_away() {
+    // Five tabs, all last used more than eight hours ago, at different times.
+    let now = 100 * HOUR;
+    let tabs = [
+        unexempt(now - 30 * HOUR),
+        unexempt(now - 10 * HOUR),
+        unexempt(now - 50 * HOUR),
+        unexempt(now - 12 * HOUR),
+        unexempt(now - 20 * HOUR),
+    ];
+    assert_eq!(
+        idle_tab_indices(&tabs, now, 8 * HOUR, 0),
+        vec![0, 1, 2, 3, 4]
+    );
+    // Keeping two: the ones used 10 and 12 hours ago stay.
+    assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 2), vec![0, 2, 4]);
+    // Keeping more than there are leaves none idle.
+    assert_eq!(
+        idle_tab_indices(&tabs, now, 8 * HOUR, 9),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn exempt_tabs_do_not_use_up_the_recent_places() {
+    let now = 100 * HOUR;
+    let active = IdleTabExemptions {
+        is_active: true,
+        ..Default::default()
+    };
+    // The active tab is the most recently used, and does not count towards the one kept.
+    let tabs = [
+        (now, active),
+        unexempt(now - 10 * HOUR),
+        unexempt(now - 20 * HOUR),
+    ];
+    assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 1), vec![2]);
 }

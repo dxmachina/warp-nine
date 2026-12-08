@@ -36,6 +36,25 @@ without syntax highlighting, and secret detection in terminal output.
 Sign-in, the agent, Warp Drive, shared sessions, the SSH remote server, settings
 sync, notifications, and onboarding are deleted rather than disabled.
 
+## What was added
+
+Four things for keeping a long list of vertical tabs usable. The badges and the Idle
+group can be turned off in the panel's settings popup or from the Command Palette.
+
+- **Open folder in Finder.** A tab's context menu, and `alt-cmd-R` for the active
+  tab, open the session's working directory in the file manager.
+- **Project badges.** A terminal tab shows the initials of its name, or of its
+  folder if it has no name, on a colour derived from that, in place of the terminal
+  icon every tab used to share. A colour picked by hand wins.
+- **Idle group.** A tab not used for a while (8 hours by default) folds into a
+  collapsed Idle group at the bottom of the list. The most recently used tabs (8 by
+  default) always stay out, so a night away does not fold everything. Pinned tabs,
+  grouped tabs, and tabs with something to report stay out too. Using an idle tab
+  puts it back where it was. A tab's last use is saved with the session.
+- **Activity markers.** A dot on a background tab's icon: a ring while a command is
+  producing output, a solid dot for output not yet seen, and a yellow dot when a
+  program rang the bell or sent a notification.
+
 ## Limitations
 
 - Nobody supports this build. It is signed so that it opens cleanly, not because
@@ -306,7 +325,13 @@ script/bench run restore              # launch from a copy of the installed app'
 script/bench run launch --runs 6 \
     --variant before:bin=target/bench/bin/base --variant after   # alternate two builds
 script/bench visible                  # a visible copy to type into; reports on-glass times
+script/bench visible --check          # show it for 6 seconds without focus; did it draw?
+script/bench run tabpanel \
+    --variant shot:WARP_BENCH_WINDOW=900x760   # pictures of the hidden window's tab panel
 ```
+
+The `tabpanel` scenario writes PNGs to `target/bench/results/shots/`, which is how a
+change to the interface can be looked at without showing a window.
 
 The copy is the `warp-nine-bench` binary, built only with the `bench` cargo feature;
 the timestamps come from `crates/warpui_core/src/latency.rs`, which compiles to

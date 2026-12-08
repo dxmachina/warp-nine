@@ -56,7 +56,7 @@ BENCH_CONFIG_DIR = HOME / f".warp-oss-{DATA_PROFILE}"
 BENCH_LOG = HOME / "Library" / "Logs" / "warp-nine-bench.log"
 LIVE_CONFIG_DIR = HOME / ".warp-oss"
 
-SCENARIOS = ["launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput"]
+SCENARIOS = ["launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput", "tabpanel"]
 DEFAULT_COUNTS = {
     "launch": 1,
     # For restore this is how many seconds the app is given.
@@ -67,6 +67,8 @@ DEFAULT_COUNTS = {
     "newtab": 8,
     "input": 130,
     "throughput": 3,
+    # Not a measurement: takes pictures of the vertical tabs panel (see bench.rs).
+    "tabpanel": 1,
 }
 
 
@@ -201,6 +203,7 @@ def app_environment(shell, scratch, trace, scenario, count, extra):
         env["WARP_BENCH_COUNT"] = str(count)
         env["WARP_BENCH_HELPER"] = f"/usr/bin/python3 {HELPERS / 'tui_echo.py'}"
         env["WARP_BENCH_FILE"] = str(scratch / "throughput.txt")
+        env["WARP_BENCH_SHOTS"] = str(RESULTS_DIR / "shots")
     if shell == "norc":
         empty = scratch / "zdotdir"
         empty.mkdir(exist_ok=True)
@@ -776,9 +779,33 @@ def cmd_visible(args):
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     trace = RESULTS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-visible-trace.txt"
     scratch = pathlib.Path(tempfile.mkdtemp(prefix="warp-bench-"))
+    binary = str(VISIBLE_BUNDLE / "Contents" / "MacOS" / "warp-nine-bench")
+    if args.check:
+        # Show the window for a few seconds without ever taking focus, and say whether
+        # it drew. The app ends itself (status 86) if the system activates it anyway.
+        env = app_environment(args.shell, scratch, trace, None, 0, {"WARP_BENCH_NO_FOCUS": "1"})
+        process = subprocess.Popen([binary], env=env)
+        try:
+            status = process.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=10)
+            status = None
+        shutil.rmtree(scratch, ignore_errors=True)
+        wipe(bundle_id)
+        stages = Trace(parse_trace(trace.read_text())).by_stage if trace.exists() else {}
+        drawn, shown = len(stages.get("FrameCommitted", [])), len(stages.get("FramePresented", []))
+        print(f"frames drawn: {drawn}; frames that reached the display: {shown}")
+        if status == 86:
+            sys.exit("the system activated the copy, and it ended the run")
+        if status is not None:
+            sys.exit(f"the copy exited on its own with status {status}")
+        if not drawn:
+            sys.exit("the visible copy drew nothing")
+        return
     env = app_environment(args.shell, scratch, trace, None, 0, {})
     print(f"Type into the WarpNineBench window, then quit it (cmd-Q).\ntrace: {trace}")
-    subprocess.run([str(VISIBLE_BUNDLE / "Contents" / "MacOS" / "warp-nine-bench")], env=env)
+    subprocess.run([binary], env=env)
     shutil.rmtree(scratch, ignore_errors=True)
     report_visible(trace)
 
@@ -810,6 +837,9 @@ def report_visible(trace_path):
         chosen = [{k: v for k, v in row.items() if not k.startswith("to_")} for row in rows if kind in row]
         if chosen:
             print_summary(f"keys typed by hand, {kind.replace('_', ' ')}", {"visible": chosen})
+    if not rows:
+        frames = len(trace.by_stage.get("FrameCommitted", []))
+        print(f"No keystrokes to report on ({len(keys)} keys and {frames} frames in the trace).")
 
 
 def main():
@@ -839,6 +869,8 @@ def main():
 
     visible = commands.add_parser("visible", help="open the visible copy, to type into by hand")
     visible.add_argument("--shell", choices=["norc", "user"], default="user")
+    visible.add_argument("--check", action="store_true",
+                         help="show the window for a few seconds without taking focus, and say whether it drew")
     visible.set_defaults(run=cmd_visible)
 
     args = parser.parse_args()

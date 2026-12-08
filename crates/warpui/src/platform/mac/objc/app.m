@@ -241,7 +241,7 @@ NSUInteger activeScreenId() {
 // A hidden benchmark must never hold the keyboard. If the system activates it anyway,
 // end the run at once rather than swallow what the person at the machine is typing.
 - (void)applicationWillBecomeActive:(NSNotification *)note {
-    if (WARP_BENCH_HIDDEN) {
+    if (WARP_BENCH_NO_ACTIVATE) {
         NSLog(@"bench: activated by the system; frontmost was %@; windows %@",
               [[NSWorkspace sharedWorkspace] frontmostApplication], [NSApp windows]);
         _exit(86);
@@ -251,7 +251,7 @@ NSUInteger activeScreenId() {
 
 - (void)applicationDidBecomeActive:(NSNotification *)note {
 #ifdef WARP_BENCH
-    if (WARP_BENCH_HIDDEN) _exit(86);
+    if (WARP_BENCH_NO_ACTIVATE) _exit(86);
 #endif
     if (rustWrapper) warp_app_did_become_active(note.object);
 }
@@ -522,7 +522,7 @@ static BOOL isSystemInitiatedTermination(void) {
 #ifdef WARP_BENCH
 // A hidden benchmark never activates itself, whatever asks. The log says who did.
 - (void)activateIgnoringOtherApps:(BOOL)flag {
-    if (WARP_BENCH_HIDDEN) {
+    if (WARP_BENCH_NO_ACTIVATE) {
         NSLog(@"bench: ignored activateIgnoringOtherApps: from %@", [NSThread callStackSymbols]);
         return;
     }
@@ -530,7 +530,7 @@ static BOOL isSystemInitiatedTermination(void) {
 }
 
 - (void)activate {
-    if (WARP_BENCH_HIDDEN) {
+    if (WARP_BENCH_NO_ACTIVATE) {
         NSLog(@"bench: ignored activate from %@", [NSThread callStackSymbols]);
         return;
     }
@@ -538,7 +538,7 @@ static BOOL isSystemInitiatedTermination(void) {
 }
 
 - (void)requestUserAttention:(NSRequestUserAttentionType)requestType {
-    if (WARP_BENCH_HIDDEN) {
+    if (WARP_BENCH_NO_ACTIVATE) {
         return;
     }
     [super requestUserAttention:requestType];

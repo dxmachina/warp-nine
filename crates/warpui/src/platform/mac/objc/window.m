@@ -39,6 +39,15 @@ void warp_set_bench_hidden(int hidden, double width, double height) {
     warpBenchWindowSize = NSMakeSize(width, height);
 }
 
+BOOL warp_bench_no_focus(void) {
+    static BOOL noFocus;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      noFocus = getenv("WARP_BENCH_NO_FOCUS") != NULL;
+    });
+    return noFocus;
+}
+
 void warp_bench_order_in(NSWindow *window) {
     [window setAlphaValue:0.0];
     [window setIgnoresMouseEvents:YES];

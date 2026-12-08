@@ -22,10 +22,13 @@ use warp::integration_testing::terminal::{
 use warp::integration_testing::view_getters::workspace_view;
 use warp::integration_testing::workspace::assert_tab_count;
 use warp::workspace::WorkspaceAction;
+use warp::workspace::tab_activity::TabMarker;
+use warp::workspace::tab_settings::IdleTabsKeepRecent;
 use warp_core::AppId;
 use warp_core::channel::{Channel, ChannelConfig, ChannelState, OzConfig, WarpServerConfig};
 use warpui::integration::{Builder, TestStep};
 use warpui::latency::{self, Note};
+use warpui::{App, WindowId};
 
 fn main() -> Result<()> {
     ChannelState::set(ChannelState::new(
@@ -51,14 +54,17 @@ fn main() -> Result<()> {
     latency::init();
     latency::note(Note::ProcessStart);
 
+    // Draw for real. This binary is built on the test driver's feature, under which a
+    // window gets no renderer at all unless this is set, and that holds for the visible
+    // copy as much as for a driven run.
+    // SAFETY: no other thread exists yet.
+    unsafe { std::env::set_var("WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS", "1") };
+
     let Ok(scenario) = std::env::var("WARP_BENCH_SCENARIO") else {
         return warp::run();
     };
 
-    // Draw for real (the driver's default is a window with no renderer at all), but in
-    // a window nobody can see or focus.
-    // SAFETY: no other thread exists yet.
-    unsafe { std::env::set_var("WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS", "1") };
+    // A driven run draws in a window nobody can see or focus.
     let (width, height) = window_size();
     warpui::platform::mac::set_bench_hidden(width, height);
 
@@ -119,6 +125,14 @@ fn keys_to_running_program(count: u64) -> Vec<TestStep> {
                 .set_post_step_pause(key_gap(index))
         })
         .collect()
+}
+
+/// Dispatches `action` to the window's workspace, as a menu item or a click would.
+fn dispatch_to_workspace(app: &mut App, window_id: WindowId, action: WorkspaceAction) {
+    let workspace = workspace_view(app, window_id);
+    app.update(|ctx| {
+        ctx.dispatch_typed_action_for_view(window_id, workspace.id(), &action);
+    });
 }
 
 fn scenario_steps(scenario: &str) -> Vec<TestStep> {
@@ -248,6 +262,165 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                     .set_timeout(Duration::from_secs(120)),
                 );
             }
+        }
+
+        // Not a measurement: named tabs in the vertical tabs panel, some of them backdated
+        // so that they are idle, with a picture of the window at each stage. The pictures
+        // go to the directory `WARP_BENCH_SHOTS` names.
+        "tabpanel" => {
+            let shots = std::path::PathBuf::from(
+                std::env::var("WARP_BENCH_SHOTS")
+                    .expect("the tabpanel scenario needs WARP_BENCH_SHOTS"),
+            );
+            let shot = move |name: &str| shots.join(name).to_string_lossy().into_owned();
+            const NAMES: [&str; 7] = [
+                "WARP",
+                "PITCHY",
+                "SONORE",
+                "EXPRESSION",
+                "THEORY",
+                "MEDIA",
+                "SITE",
+            ];
+            for index in 1..NAMES.len() {
+                steps.push(
+                    TestStep::new("new tab")
+                        .with_action(|app, window_id, _| {
+                            dispatch_to_workspace(app, window_id, WorkspaceAction::AddDefaultTab);
+                        })
+                        .set_timeout(Duration::from_secs(20))
+                        .add_named_assertion("the tab exists", assert_tab_count(index + 1))
+                        .add_named_assertion("new tab is at its prompt", move |app, window_id| {
+                            assert_single_terminal_in_tab_bootstrapped(app, window_id, index)
+                        })
+                        .set_post_step_pause(Duration::from_millis(200)),
+                );
+            }
+            steps.push(
+                TestStep::new("name the tabs and age four of them")
+                    .with_action(|app, window_id, _| {
+                        for (index, name) in NAMES.into_iter().enumerate() {
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::ActivateTab(index),
+                            );
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::SetActiveTabName(name.to_owned()),
+                            );
+                        }
+                        dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(0));
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::OpenVerticalTabsPanel,
+                        );
+                        // Tabs 3 to 6 were last used one to four days ago. With no recent
+                        // tabs kept, all four are idle.
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::SetIdleTabsKeepRecent(IdleTabsKeepRecent::None),
+                        );
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+                        workspace_view(app, window_id).update(app, |workspace, ctx| {
+                            for (days, index) in (3..NAMES.len()).enumerate() {
+                                let age = (days as i64 + 1) * 24 * 60 * 60;
+                                workspace.set_tab_last_used_at(index, now - age);
+                            }
+                            // Output in tab 1 now, which will have gone quiet by the time
+                            // the markers are pictured.
+                            workspace.record_tab_activity(1, TabMarker::Working, ctx);
+                            ctx.notify();
+                        });
+                    })
+                    .set_post_step_pause(Duration::from_millis(500)),
+            );
+            steps.push(
+                TestStep::new("picture: Idle group collapsed")
+                    .with_take_screenshot(shot("idle-collapsed.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("expand the Idle group")
+                    .with_action(|app, window_id, _| {
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::ToggleIdleTabsCollapsed,
+                        );
+                    })
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("picture: Idle group expanded")
+                    .with_take_screenshot(shot("idle-expanded.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("markers: tab 2 working, tab 5 asking for attention")
+                    .with_action(|app, window_id, _| {
+                        workspace_view(app, window_id).update(app, |workspace, ctx| {
+                            workspace.record_tab_activity(2, TabMarker::Working, ctx);
+                            workspace.record_tab_activity(5, TabMarker::NeedsYou, ctx);
+                            ctx.notify();
+                        });
+                    })
+                    // Long enough for tab 1's output, recorded earlier, to count as quiet.
+                    .set_post_step_pause(Duration::from_millis(2600)),
+            );
+            steps.push(
+                TestStep::new("refresh tab 2's output")
+                    .with_action(|app, window_id, _| {
+                        workspace_view(app, window_id).update(app, |workspace, ctx| {
+                            workspace.record_tab_activity(2, TabMarker::Working, ctx);
+                            ctx.notify();
+                        });
+                    })
+                    .set_post_step_pause(Duration::from_millis(200)),
+            );
+            steps.push(
+                TestStep::new("picture: markers")
+                    .with_take_screenshot(shot("markers.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("keep the four most recent tabs")
+                    .with_action(|app, window_id, _| {
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::SetIdleTabsKeepRecent(IdleTabsKeepRecent::Four),
+                        );
+                    })
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("picture: four recent tabs kept")
+                    .with_take_screenshot(shot("keep-recent.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("use an idle tab, open the panel's settings")
+                    .with_action(|app, window_id, _| {
+                        dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(4));
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::ToggleVerticalTabsSettingsPopup,
+                        );
+                    })
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("picture: one tab used again, settings open")
+                    .with_take_screenshot(shot("idle-promoted-settings.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
         }
 
         other => panic!("unknown WARP_BENCH_SCENARIO {other:?}"),

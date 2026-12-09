@@ -115,6 +115,12 @@ const VERTICAL_TABS_ICON_SIZE: f32 = 24.;
 const PROJECT_BADGE_FONT_SIZE: f32 = 10.;
 const PROJECT_BADGE_CORNER_RADIUS: f32 = 6.;
 const PROJECT_BADGE_OPACITY: Opacity = 30;
+/// LOCAL FORK: a collapsed group's icon is up to this many of its members' colours, as
+/// squares in a two-by-two block.
+const COLLAPSED_GROUP_PREVIEW_BADGES: usize = 4;
+const COLLAPSED_GROUP_PREVIEW_GAP: f32 = 2.;
+const COLLAPSED_GROUP_PREVIEW_CORNER_RADIUS: f32 = 3.;
+const COLLAPSED_GROUP_PREVIEW_OPACITY: Opacity = 70;
 const TAB_MARKER_DOT_SIZE: f32 = 8.;
 const TAB_MARKER_DOT_OVERHANG: f32 = 3.;
 
@@ -328,6 +334,12 @@ fn render_row_icon_without_marker(
             theme,
         );
     };
+    render_project_badge(badge, appearance)
+}
+
+/// LOCAL FORK: a project badge: initials on a square tinted with the project's colour.
+fn render_project_badge(badge: &ProjectBadge, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
     // The initials are the colour pulled halfway to the text colour, so that they read on
     // the tinted square in a dark theme and in a light one.
     let text_color = theme.main_text_color(theme.background()).into_solid();
@@ -361,6 +373,111 @@ fn render_row_icon_without_marker(
     .with_width(VERTICAL_TABS_ICON_SIZE)
     .with_height(VERTICAL_TABS_ICON_SIZE)
     .finish()
+}
+
+/// LOCAL FORK: what a collapsed group shows in place of its chevron.
+struct CollapsedGroupPreview {
+    /// The project badges of its first few members, in tab order.
+    badges: Vec<ProjectBadge>,
+    /// The kinds of pane its members hold, for when none of them has a badge.
+    kinds: Vec<SummaryPaneKind>,
+}
+
+impl CollapsedGroupPreview {
+    fn new(
+        workspace: &Workspace,
+        members: &[(usize, Option<Vec<PaneId>>)],
+        kinds: Vec<SummaryPaneKind>,
+        app: &AppContext,
+    ) -> Self {
+        Self {
+            badges: members
+                .iter()
+                .filter_map(|(tab_index, _)| tab_project_badge(workspace, *tab_index, app))
+                .take(COLLAPSED_GROUP_PREVIEW_BADGES)
+                .collect(),
+            kinds,
+        }
+    }
+}
+
+/// LOCAL FORK: the badge the tab at `tab_index` has on its row in Tabs view, which is its
+/// focused pane's.
+fn tab_project_badge(
+    workspace: &Workspace,
+    tab_index: usize,
+    app: &AppContext,
+) -> Option<ProjectBadge> {
+    let tab = workspace.tabs.get(tab_index)?;
+    let pane_group = tab.pane_group.as_ref(app);
+    let visible_pane_ids = pane_group.visible_pane_ids();
+    let pane_id = pane_group.focused_pane_id(app);
+    let theme = Appearance::as_ref(app).theme();
+    let hand_picked_color =
+        compute_tab_group_color_mode(tab, pane_group, &visible_pane_ids, theme, app)
+            .into_per_pane_colors(&visible_pane_ids)
+            .and_then(|colors| colors.get(&pane_id).copied())
+            .flatten();
+    let custom_title = pane_group.custom_title(app);
+    ProjectBadge::for_terminal_row(
+        &pane_group.resolve_pane_type(pane_id, app),
+        custom_title.as_deref(),
+        hand_picked_color,
+        app,
+    )
+}
+
+/// LOCAL FORK: the icon of a collapsed group: its members' project colours as a block of
+/// small squares, so that a folded group still says what is in it. One member shows its
+/// whole badge. With no badges to show (the setting is off, or no member is a terminal) it
+/// is the collage of pane kinds that upstream draws.
+fn render_collapsed_group_preview(
+    preview: Option<&CollapsedGroupPreview>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let (badges, kinds) = preview.map_or((&[][..], &[][..]), |preview| {
+        (preview.badges.as_slice(), preview.kinds.as_slice())
+    });
+    match badges {
+        [] => render_group_member_icon_collage(kinds, VERTICAL_TABS_ICON_SIZE, appearance),
+        [badge] => render_project_badge(badge, appearance),
+        badges => {
+            let cell_size = (VERTICAL_TABS_ICON_SIZE - COLLAPSED_GROUP_PREVIEW_GAP) / 2.;
+            let mut rows = Flex::column()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::Center)
+                .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_spacing(COLLAPSED_GROUP_PREVIEW_GAP);
+            for row_badges in badges.chunks(2) {
+                let mut row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Min)
+                    .with_spacing(COLLAPSED_GROUP_PREVIEW_GAP);
+                for badge in row_badges {
+                    row.add_child(
+                        ConstrainedBox::new(
+                            Container::new(Empty::new().finish())
+                                .with_background(
+                                    ThemeFill::Solid(badge.color)
+                                        .with_opacity(COLLAPSED_GROUP_PREVIEW_OPACITY),
+                                )
+                                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(
+                                    COLLAPSED_GROUP_PREVIEW_CORNER_RADIUS,
+                                )))
+                                .finish(),
+                        )
+                        .with_width(cell_size)
+                        .with_height(cell_size)
+                        .finish(),
+                    );
+                }
+                rows.add_child(row.finish());
+            }
+            ConstrainedBox::new(rows.finish())
+                .with_width(VERTICAL_TABS_ICON_SIZE)
+                .with_height(VERTICAL_TABS_ICON_SIZE)
+                .finish()
+        }
+    }
 }
 
 fn render_pane_icon_with_status(
@@ -2912,8 +3029,8 @@ fn render_tab_group_header_icon_button(
 /// + close buttons. Single-clicking outside the per-button regions toggles
 /// collapse; double-clicking opens the inline rename editor.
 ///
-/// `collapsed_member_kinds` is the deduped list of pane kinds used to build the
-/// icon collage shown in place of the chevron when the group is collapsed.
+/// `collapsed_preview` is what is shown in place of the chevron when the group is
+/// collapsed (LOCAL FORK: its members' project colours; upstream drew their pane kinds).
 /// Pass `None` when the group is expanded; the chevron is rendered instead.
 #[allow(clippy::too_many_arguments)]
 fn render_grouped_tabs_header(
@@ -2925,7 +3042,7 @@ fn render_grouped_tabs_header(
     show_action_buttons: bool,
     is_being_renamed: bool,
     rename_editor: Option<&ViewHandle<EditorView>>,
-    collapsed_member_kinds: Option<&[SummaryPaneKind]>,
+    collapsed_preview: Option<&CollapsedGroupPreview>,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let appearance = Appearance::as_ref(app);
@@ -2939,8 +3056,7 @@ fn render_grouped_tabs_header(
     // groups) in place of the chevron, sized to VERTICAL_TABS_ICON_SIZE so
     // the 2-icon variant matches the tab Summary Pair layout exactly.
     let tab_group_icon = if is_collapsed {
-        let kinds = collapsed_member_kinds.unwrap_or(&[]);
-        render_group_member_icon_collage(kinds, VERTICAL_TABS_ICON_SIZE, appearance)
+        render_collapsed_group_preview(collapsed_preview, appearance)
     } else {
         let chevron_button = render_tab_group_header_icon_button(
             WarpIcon::ChevronDown,
@@ -3189,8 +3305,14 @@ fn render_grouped_tab_container(
         let rename_editor = is_being_renamed.then(|| workspace.tab_group_rename_editor.clone());
         // Compute member kinds only when collapsed — the collage is only
         // rendered then, so this skips the per-tab pane walk when expanded.
-        let collapsed_member_kinds =
-            is_collapsed.then(|| workspace.compute_group_member_kinds(group.id, app));
+        let collapsed_preview = is_collapsed.then(|| {
+            CollapsedGroupPreview::new(
+                workspace,
+                members,
+                workspace.compute_group_member_kinds(group.id, app),
+                app,
+            )
+        });
         let header = render_grouped_tabs_header(
             &group,
             member_count,
@@ -3200,7 +3322,7 @@ fn render_grouped_tab_container(
             hover_state.is_hovered(),
             is_being_renamed,
             rename_editor.as_ref(),
-            collapsed_member_kinds.as_deref(),
+            collapsed_preview.as_ref(),
             app,
         );
         // While a pane is being dragged, the group header is a drop zone for the
@@ -3440,14 +3562,20 @@ fn render_idle_tabs_container(
             .with_spacing(member_tab_spacing);
 
         // As for a tab group, the collage is only drawn when collapsed.
-        let collapsed_member_kinds = is_collapsed.then(|| {
-            workspace.compute_member_kinds(members.iter().map(|(tab_index, _)| *tab_index), app)
+        let collapsed_preview = is_collapsed.then(|| {
+            CollapsedGroupPreview::new(
+                workspace,
+                members,
+                workspace
+                    .compute_member_kinds(members.iter().map(|(tab_index, _)| *tab_index), app),
+                app,
+            )
         });
         content.add_child(render_idle_tabs_header(
             members.len(),
             &mouse_states,
             is_collapsed,
-            collapsed_member_kinds.as_deref(),
+            collapsed_preview.as_ref(),
             app,
         ));
 
@@ -3524,7 +3652,7 @@ fn render_idle_tabs_header(
     member_count: usize,
     mouse_states: &TabGroupMouseStates,
     is_collapsed: bool,
-    collapsed_member_kinds: Option<&[SummaryPaneKind]>,
+    collapsed_preview: Option<&CollapsedGroupPreview>,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let appearance = Appearance::as_ref(app);
@@ -3534,8 +3662,7 @@ fn render_idle_tabs_header(
     let sub_text_color = theme.sub_text_color(theme.background());
 
     let icon = if is_collapsed {
-        let kinds = collapsed_member_kinds.unwrap_or(&[]);
-        render_group_member_icon_collage(kinds, VERTICAL_TABS_ICON_SIZE, appearance)
+        render_collapsed_group_preview(collapsed_preview, appearance)
     } else {
         Flex::row()
             .with_main_axis_size(MainAxisSize::Max)

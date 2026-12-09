@@ -3488,6 +3488,12 @@ impl Workspace {
         self.show_tab_bar_overflow_menu
     }
 
+    /// The group a tab is in, so that a scripted run can add tabs to it and collapse it.
+    #[cfg(feature = "integration_tests")]
+    pub fn tab_group_id(&self, tab_index: usize) -> Option<TabGroupId> {
+        self.tabs.get(tab_index)?.group_id
+    }
+
     /// Backdates a tab, so that a scripted run can show the Idle group without waiting hours.
     #[cfg(feature = "integration_tests")]
     pub fn set_tab_last_used_at(&mut self, tab_index: usize, last_used_at: i64) {

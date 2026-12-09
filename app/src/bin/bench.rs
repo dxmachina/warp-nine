@@ -428,6 +428,55 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                     .set_post_step_pause(Duration::from_millis(300)),
             );
             steps.push(
+                TestStep::new("group the first three tabs and collapse the group")
+                    .with_action(|app, window_id, _| {
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::NewTabGroupFromTab(0),
+                        );
+                        let workspace = workspace_view(app, window_id);
+                        let Some(group_id) =
+                            workspace.read(app, |workspace, _| workspace.tab_group_id(0))
+                        else {
+                            panic!("the first tab should be in the group just made from it");
+                        };
+                        for tab_index in 1..3 {
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::MoveTabToGroup {
+                                    tab_index,
+                                    group_id,
+                                },
+                            );
+                        }
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::ToggleTabGroupCollapsed(group_id),
+                        );
+                        // The Idle group was expanded earlier; fold it again. With no recent
+                        // tabs kept, the aged tabs are back in it.
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::ToggleIdleTabsCollapsed,
+                        );
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::SetIdleTabsKeepRecent(IdleTabsKeepRecent::None),
+                        );
+                    })
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
+                TestStep::new("picture: a collapsed group and the collapsed Idle group")
+                    .with_take_screenshot(shot("groups-collapsed.png"))
+                    .set_post_step_pause(Duration::from_millis(300)),
+            );
+            steps.push(
                 TestStep::new("use an idle tab, open the panel's settings")
                     .with_action(|app, window_id, _| {
                         dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(4));

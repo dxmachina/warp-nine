@@ -328,10 +328,14 @@ script/bench visible                  # a visible copy to type into; reports on-
 script/bench visible --check          # show it for 6 seconds without focus; did it draw?
 script/bench run tabpanel \
     --variant shot:WARP_BENCH_WINDOW=900x760   # pictures of the hidden window's tab panel
+script/bench run tabrestore \
+    --variant shot:WARP_BENCH_WINDOW=900x760   # the panel while a saved session is restored
 ```
 
-The `tabpanel` scenario writes PNGs to `target/bench/results/shots/`, which is how a
-change to the interface can be looked at without showing a window.
+The `tabpanel` and `tabrestore` scenarios write PNGs to `target/bench/results/shots/`,
+which is how a change to the interface can be looked at without showing a window.
+`tabrestore` saves a session of twelve tabs, starts again from it, and takes a picture
+about every half second while the background tabs are built.
 
 The copy is the `warp-nine-bench` binary, built only with the `bench` cargo feature;
 the timestamps come from `crates/warpui_core/src/latency.rs`, which compiles to

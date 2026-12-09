@@ -11,7 +11,8 @@
     script/bench report FILE...             print the numbers from saved results
 
 Scenarios: launch, restore (launch from a copy of the installed app's saved
-session), enter, cat, raw, newtab, input, throughput.
+session), enter, cat, raw, newtab, input, throughput, and two that take pictures
+of the vertical tabs panel instead of measuring: tabpanel and tabrestore.
 
 The benchmark app is a separate app (dev.warp.WarpNineBench). It keeps its data in
 its own profile, never opens a visible window in a scripted run, cannot take keyboard
@@ -56,7 +57,10 @@ BENCH_CONFIG_DIR = HOME / f".warp-oss-{DATA_PROFILE}"
 BENCH_LOG = HOME / "Library" / "Logs" / "warp-nine-bench.log"
 LIVE_CONFIG_DIR = HOME / ".warp-oss"
 
-SCENARIOS = ["launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput", "tabpanel"]
+SCENARIOS = [
+    "launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput", "tabpanel",
+    "tabrestore",
+]  # fmt: skip
 DEFAULT_COUNTS = {
     "launch": 1,
     # For restore this is how many seconds the app is given.
@@ -69,6 +73,9 @@ DEFAULT_COUNTS = {
     "throughput": 3,
     # Not a measurement: takes pictures of the vertical tabs panel (see bench.rs).
     "tabpanel": 1,
+    # Nor is this: saves a session of twelve tabs, starts again from it, and takes
+    # pictures of the panel while the background tabs are built.
+    "tabrestore": 1,
 }
 
 
@@ -204,6 +211,7 @@ def app_environment(shell, scratch, trace, scenario, count, extra):
         env["WARP_BENCH_HELPER"] = f"/usr/bin/python3 {HELPERS / 'tui_echo.py'}"
         env["WARP_BENCH_FILE"] = str(scratch / "throughput.txt")
         env["WARP_BENCH_SHOTS"] = str(RESULTS_DIR / "shots")
+        env["WARP_BENCH_DIR"] = str(REPO)
     if shell == "norc":
         empty = scratch / "zdotdir"
         empty.mkdir(exist_ok=True)
@@ -277,7 +285,9 @@ def seed_session(bundle_id):
     )
 
 
-def run_once(scenario, count, shell, extra_env, binary, timeout, restore_live=False):
+def run_once(
+    scenario, count, shell, extra_env, binary, timeout, restore_live=False, keep_profile=False
+):
     bundle_id = "dev.warp.WarpNineBench"
     if not BUNDLE.exists():
         sys.exit(f"{BUNDLE} does not exist; run `script/bench build` first")
@@ -301,8 +311,10 @@ def run_once(scenario, count, shell, extra_env, binary, timeout, restore_live=Fa
                 capture_output=True,
                 timeout=120,
             )
-    wipe(bundle_id)
-    seed_settings()
+    if not keep_profile:
+        # `keep_profile` starts from what the run before left: its saved session.
+        wipe(bundle_id)
+        seed_settings()
     if restore_live:
         seed_session(bundle_id)
     with tempfile.TemporaryDirectory(prefix="warp-bench-") as scratch_name:
@@ -732,9 +744,17 @@ def cmd_run(args):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for run in range(args.runs):
         for name, env, binary in variants:
+            if args.scenario == "tabrestore":
+                saved_session = run_once(
+                    "tabsave", count, args.shell, env, binary or str(BINARY), args.timeout
+                )
+                if saved_session["status"] != 0:
+                    print(f"tabsave: exit {saved_session['status']}")
+                    print(saved_session["output_tail"][-1500:])
             result = run_once(
                 args.scenario, count, args.shell, env, binary or str(BINARY), args.timeout,
                 restore_live=args.restore_live or args.scenario == "restore",
+                keep_profile=args.scenario == "tabrestore",
             )
             result["variant"] = name
             result["shell"] = args.shell

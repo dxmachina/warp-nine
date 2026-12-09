@@ -101,6 +101,13 @@ fn window_size() -> (f64, f64) {
         .unwrap_or((1600.0, 1000.0))
 }
 
+/// Where the scenarios that take pictures put them.
+fn shots_directory() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("WARP_BENCH_SHOTS").expect("this scenario needs WARP_BENCH_SHOTS"),
+    )
+}
+
 /// A step that only records `text` in the trace.
 fn label(text: &'static str) -> TestStep {
     TestStep::new(text).with_setup(move |_| latency::label(text))
@@ -144,6 +151,25 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
             label("restoring").set_post_step_pause(Duration::from_secs(count)),
             label("done").set_post_step_pause(Duration::from_millis(600)),
         ];
+    }
+    if scenario == "tabrestore" {
+        // Start from the session the `tabsave` scenario left, and picture the vertical
+        // tabs panel while the background tabs' terminals are built: the rows should look
+        // the same in the first picture as in the last.
+        let shots = shots_directory();
+        let mut steps = vec![label("restoring").with_action(|app, window_id, _| {
+            dispatch_to_workspace(app, window_id, WorkspaceAction::OpenVerticalTabsPanel);
+        })];
+        for index in 0..10 {
+            let path = shots.join(format!("restore-{index:02}.png"));
+            steps.push(
+                TestStep::new("picture: restoring")
+                    .with_take_screenshot(path.to_string_lossy().into_owned())
+                    .set_post_step_pause(Duration::from_millis(450)),
+            );
+        }
+        steps.push(label("done").set_post_step_pause(Duration::from_millis(600)));
+        return steps;
     }
     let mut steps = vec![
         wait_until_bootstrapped_single_pane_for_tab(0),
@@ -268,10 +294,7 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
         // so that they are idle, with a picture of the window at each stage. The pictures
         // go to the directory `WARP_BENCH_SHOTS` names.
         "tabpanel" => {
-            let shots = std::path::PathBuf::from(
-                std::env::var("WARP_BENCH_SHOTS")
-                    .expect("the tabpanel scenario needs WARP_BENCH_SHOTS"),
-            );
+            let shots = shots_directory();
             let shot = move |name: &str| shots.join(name).to_string_lossy().into_owned();
             const NAMES: [&str; 7] = [
                 "WARP",
@@ -420,6 +443,85 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                 TestStep::new("picture: one tab used again, settings open")
                     .with_take_screenshot(shot("idle-promoted-settings.png"))
                     .set_post_step_pause(Duration::from_millis(300)),
+            );
+        }
+
+        // Not a measurement: leaves a saved session of twelve tabs for `tabrestore`. Most
+        // are named, as a real list is; three are in the directory `WARP_BENCH_DIR` names,
+        // so that their rows have a branch to show.
+        "tabsave" => {
+            const TAB_COUNT: usize = 12;
+            const NAMES: [&str; 9] = [
+                "WARP",
+                "PITCHY",
+                "SONORE",
+                "EXPRESSION",
+                "THEORY",
+                "MEDIA",
+                "SITE",
+                "NOTES",
+                "SCRATCH",
+            ];
+            let directory =
+                std::env::var("WARP_BENCH_DIR").expect("the tabsave scenario needs WARP_BENCH_DIR");
+            for index in 1..TAB_COUNT {
+                steps.push(
+                    TestStep::new("new tab")
+                        .with_action(|app, window_id, _| {
+                            dispatch_to_workspace(app, window_id, WorkspaceAction::AddDefaultTab);
+                        })
+                        .set_timeout(Duration::from_secs(20))
+                        .add_named_assertion("the tab exists", assert_tab_count(index + 1))
+                        .add_named_assertion("new tab is at its prompt", move |app, window_id| {
+                            assert_single_terminal_in_tab_bootstrapped(app, window_id, index)
+                        })
+                        .set_post_step_pause(Duration::from_millis(200)),
+                );
+            }
+            for index in 1..4 {
+                let command = format!("cd {directory}");
+                steps.push(
+                    TestStep::new("go to a tab")
+                        .with_action(move |app, window_id, _| {
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::ActivateTab(index),
+                            );
+                        })
+                        .set_post_step_pause(Duration::from_millis(300)),
+                );
+                steps.push(
+                    TestStep::new("change its directory")
+                        .with_typed_characters(&[&command])
+                        .with_keystrokes(&["enter"])
+                        .set_post_step_pause(Duration::from_millis(700)),
+                );
+            }
+            steps.push(
+                TestStep::new("name the tabs, open the panel")
+                    .with_action(|app, window_id, _| {
+                        for (index, name) in NAMES.into_iter().enumerate() {
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::ActivateTab(index),
+                            );
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::SetActiveTabName(name.to_owned()),
+                            );
+                        }
+                        dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(0));
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::OpenVerticalTabsPanel,
+                        );
+                    })
+                    // Long enough for the session to be written.
+                    .set_post_step_pause(Duration::from_secs(3)),
             );
         }
 

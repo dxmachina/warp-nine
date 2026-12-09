@@ -1690,6 +1690,16 @@ impl PaneGroup {
             .any(|pane_id| pane_id.pane_type() == IPaneType::DeferredPlaceholder)
     }
 
+    /// LOCAL FORK: where the session of a restored terminal that hasn't been built yet was.
+    /// The vertical tabs panel draws that pane's row from it, so the row already looks as
+    /// it will once the terminal is built.
+    pub fn deferred_pane_working_directory(&self, pane_id: PaneId) -> Option<&str> {
+        self.downcast_pane_by_id::<DeferredTerminalPane>(pane_id)?
+            .snapshot()
+            .cwd
+            .as_deref()
+    }
+
     /// Builds the terminals of this group's restored panes that were deferred, swapping each
     /// [`DeferredTerminalPane`] for a [`TerminalPane`] in place. The focused pane goes first,
     /// so its shell starts first.

@@ -24,6 +24,17 @@ impl TerminalView {
         Some(warp_util::path::user_friendly_path(&raw, home_dir.as_deref()).to_string())
     }
 
+    /// LOCAL FORK: the directory this terminal's session was started in, which is its
+    /// working directory until the shell reports one. The vertical tabs panel shows it in
+    /// that interval; with nothing to show, a row lost a line and its badge between the
+    /// terminal being built and its shell starting, and got them back a moment later.
+    pub fn startup_directory(&self) -> Option<String> {
+        let startup_path = self.model.lock().session_startup_path();
+        startup_path
+            .or_else(dirs::home_dir)
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
     pub fn terminal_title_from_shell(&self) -> String {
         let model = self.model.lock();
         let fallback_title = model.shell_launch_state().display_name().to_owned();

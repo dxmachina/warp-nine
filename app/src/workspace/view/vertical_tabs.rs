@@ -1015,8 +1015,25 @@ impl ProjectBadge {
         if !*TabSettings::as_ref(app).vertical_tabs_project_badges {
             return None;
         }
-        let TypedPane::Terminal(terminal_pane) = typed else {
-            return None;
+        // A restored terminal that hasn't been built yet gets the badge it will have, so
+        // the badges don't arrive one by one after launch.
+        let working_directory = match typed {
+            TypedPane::Terminal(terminal_pane) => {
+                let terminal_view = terminal_pane.terminal_view(app).as_ref(app);
+                terminal_view
+                    .pwd()
+                    .or_else(|| terminal_view.startup_directory())
+            }
+            TypedPane::RestoredTerminal { working_directory } => {
+                working_directory.map(str::to_owned)
+            }
+            TypedPane::Code(_)
+            | TypedPane::File
+            | TypedPane::Notebook { .. }
+            | TypedPane::Workflow { .. }
+            | TypedPane::Settings
+            | TypedPane::EnvVarCollection
+            | TypedPane::Other => return None,
         };
         let label = match custom_title
             .map(str::trim)
@@ -1024,7 +1041,7 @@ impl ProjectBadge {
         {
             Some(title) => title.to_owned(),
             None => {
-                let working_directory = terminal_pane.terminal_view(app).as_ref(app).pwd()?;
+                let working_directory = working_directory?;
                 Path::new(&working_directory)
                     .file_name()?
                     .to_string_lossy()
@@ -3682,7 +3699,7 @@ fn resolve_icon_with_status_variant(
                 icon_color: main_text,
             }
         }
-        TypedPane::RestoredTerminal => IconWithStatusVariant::Neutral {
+        TypedPane::RestoredTerminal { .. } => IconWithStatusVariant::Neutral {
             icon: WarpIcon::Terminal,
             icon_color: main_text,
         },
@@ -3764,17 +3781,27 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
 
     // Top-align the icon when there are multiple lines of content so it sits next to
     // the first line; center it for single-line rows (Settings, Notebook with no subtitle, etc.).
-    let icon_alignment =
-        if matches!(props.typed, TypedPane::Terminal(_)) || !effective_subtitle.is_empty() {
-            CrossAxisAlignment::Start
-        } else {
-            CrossAxisAlignment::Center
-        };
+    let icon_alignment = if matches!(
+        props.typed,
+        TypedPane::Terminal(_) | TypedPane::RestoredTerminal { .. }
+    ) || !effective_subtitle.is_empty()
+    {
+        CrossAxisAlignment::Start
+    } else {
+        CrossAxisAlignment::Center
+    };
 
     let text_content = if let TypedPane::Terminal(terminal_pane) = &props.typed {
         render_terminal_row_content(
             &props,
             terminal_pane.terminal_view(app).as_ref(app),
+            appearance,
+            app,
+        )
+    } else if let TypedPane::RestoredTerminal { working_directory } = &props.typed {
+        render_restored_terminal_row_content(
+            &props,
+            &restored_terminal_working_directory(*working_directory),
             appearance,
             app,
         )
@@ -3857,9 +3884,9 @@ enum TypedPane<'a> {
     EnvVarCollection,
     // LOCAL FORK: `EnvironmentManagement` went with the cloud Environments settings page,
     // which was the only backing view for that pane kind.
-    // A restored terminal whose terminal hasn't been built yet. Shown as a terminal, titled
-    // with where the session was.
-    RestoredTerminal,
+    // A restored terminal whose terminal hasn't been built yet. Shown as the terminal it
+    // will become, from the one thing known about it: where the session was.
+    RestoredTerminal { working_directory: Option<&'a str> },
     Other,
 }
 
@@ -3883,7 +3910,7 @@ impl TypedPane<'_> {
             },
             TypedPane::Settings => SummaryPaneKind::Settings,
             TypedPane::EnvVarCollection => SummaryPaneKind::EnvVarCollection,
-            TypedPane::RestoredTerminal => SummaryPaneKind::Terminal,
+            TypedPane::RestoredTerminal { .. } => SummaryPaneKind::Terminal,
             TypedPane::Other => SummaryPaneKind::Other,
         }
     }
@@ -3898,7 +3925,7 @@ impl TypedPane<'_> {
     }
     fn kind_label(&self) -> &'static str {
         match self {
-            TypedPane::Terminal(_) | TypedPane::RestoredTerminal => "Terminal",
+            TypedPane::Terminal(_) | TypedPane::RestoredTerminal { .. } => "Terminal",
             TypedPane::Code(_) => "Code",
             TypedPane::File => "File",
             TypedPane::Notebook { .. } => "Notebook",
@@ -3922,14 +3949,14 @@ impl TypedPane<'_> {
             | TypedPane::Workflow { .. }
             | TypedPane::Settings
             | TypedPane::EnvVarCollection
-            | TypedPane::RestoredTerminal
+            | TypedPane::RestoredTerminal { .. }
             | TypedPane::Other => None,
         }
     }
 
     fn icon(&self) -> WarpIcon {
         match self {
-            TypedPane::Terminal(_) | TypedPane::RestoredTerminal => WarpIcon::Terminal,
+            TypedPane::Terminal(_) | TypedPane::RestoredTerminal { .. } => WarpIcon::Terminal,
             TypedPane::Code(_) => WarpIcon::Code2,
             TypedPane::File => WarpIcon::File,
             TypedPane::Notebook { is_plan: true } => WarpIcon::Compass,
@@ -4078,12 +4105,23 @@ fn build_vertical_tabs_summary_data(
             | TypedPane::Workflow { .. }
             | TypedPane::Settings
             | TypedPane::EnvVarCollection
-            | TypedPane::RestoredTerminal
             | TypedPane::Other => {
                 push_normalized_unique_summary_label(
                     &mut primary_labels,
                     &mut primary_seen,
                     &pane_title,
+                );
+            }
+            TypedPane::RestoredTerminal { working_directory } => {
+                push_normalized_unique_summary_label(
+                    &mut primary_labels,
+                    &mut primary_seen,
+                    &pane_title,
+                );
+                push_normalized_unique_summary_text(
+                    &mut working_directories,
+                    &mut working_directory_seen,
+                    &restored_terminal_working_directory(working_directory),
                 );
             }
         }
@@ -4237,7 +4275,7 @@ impl<'a> PaneProps<'a> {
             | TypedPane::Workflow { .. }
             | TypedPane::Settings
             | TypedPane::EnvVarCollection
-            | TypedPane::RestoredTerminal
+            | TypedPane::RestoredTerminal { .. }
             | TypedPane::Other => {
                 non_terminal_search_text_fragments(self.generated_or_tab_title(), &self.subtitle)
             }
@@ -4545,7 +4583,9 @@ impl PaneGroup {
             // LOCAL FORK: the CodeDiff / AIFact / AIDocument / ExecutionProfileEditor /
             // CustomRouterEditor pane types were removed with the agent, and
             // EnvironmentManagement with the cloud Environments settings page.
-            IPaneType::DeferredPlaceholder => TypedPane::RestoredTerminal,
+            IPaneType::DeferredPlaceholder => TypedPane::RestoredTerminal {
+                working_directory: self.deferred_pane_working_directory(pane_id),
+            },
             IPaneType::GetStarted | IPaneType::NetworkLog => TypedPane::Other,
             #[cfg(test)]
             IPaneType::Dummy => TypedPane::Other,
@@ -4582,7 +4622,97 @@ fn resolved_terminal_working_directory(
         .display_working_directory(app)
         .filter(|wd| !wd.trim().is_empty());
     // LOCAL FORK: cloud environment names came from the agent's ambient task data.
+    // LOCAL FORK: until the shell has reported where it is, it is where it was started.
+    working_directory.or_else(|| {
+        let startup_directory = terminal_view.startup_directory();
+        Some(restored_terminal_working_directory(
+            startup_directory.as_deref(),
+        ))
+        .filter(|wd| !wd.trim().is_empty())
+    })
+}
+
+/// LOCAL FORK: a restored terminal's saved working directory as its row shows it.
+fn restored_terminal_working_directory(working_directory: Option<&str>) -> String {
+    let home_dir = dirs::home_dir();
+    let home_str = home_dir.as_ref().and_then(|path| path.to_str());
     working_directory
+        .map(|working_directory| {
+            warp_util::path::user_friendly_path(working_directory, home_str).to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// LOCAL FORK: the row of a restored terminal that hasn't been built yet, with the three
+/// lines `render_terminal_row_content` gives it once it has. Background tabs are built one
+/// at a time after launch; when this row was a single line, each tab's row grew as its
+/// turn came and the list below it moved, for several seconds with many tabs open.
+///
+/// Only the working directory is known. It goes where the built row has it, and the lines
+/// for what isn't known yet (the command, the branch) are empty but keep their height.
+fn render_restored_terminal_row_content(
+    props: &PaneProps<'_>,
+    working_directory: &str,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let main_text_color = theme.main_text_color(theme.background());
+    let sub_text_color = theme.sub_text_color(theme.background());
+    let primary_info = *TabSettings::as_ref(app).vertical_tabs_primary_info.value();
+
+    let first_line = render_pane_title_slot(
+        props,
+        || {
+            render_text_line(
+                working_directory,
+                main_text_color,
+                ClipConfig::start(),
+                appearance,
+            )
+        },
+        12.,
+        main_text_color,
+        ClipConfig::ellipsis(),
+        appearance,
+        app,
+    );
+    let (second_line, metadata_left) = match primary_info {
+        VerticalTabsPrimaryInfo::Command => {
+            (working_directory, MetadataLeftContent::GitBranch(None))
+        }
+        VerticalTabsPrimaryInfo::WorkingDirectory => (" ", MetadataLeftContent::GitBranch(None)),
+        VerticalTabsPrimaryInfo::Branch => (
+            " ",
+            MetadataLeftContent::WorkingDirectory(working_directory.to_owned()),
+        ),
+    };
+    let metadata_line = ConstrainedBox::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(render_metadata_left_content(metadata_left, appearance))
+            .finish(),
+    )
+    .with_height(METADATA_ROW_HEIGHT)
+    .finish();
+
+    Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_child(first_line)
+        .with_child(
+            Container::new(render_text_line(
+                second_line,
+                sub_text_color,
+                ClipConfig::start(),
+                appearance,
+            ))
+            .with_margin_top(2.)
+            .finish(),
+        )
+        .with_child(Container::new(metadata_line).with_margin_top(2.).finish())
+        .finish()
 }
 
 fn render_terminal_row_content(
@@ -5478,25 +5608,15 @@ fn render_terminal_primary_line(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_terminal_metadata_line(
-    terminal_view: &TerminalView,
-    pane_group_id: EntityId,
-    pane_id: PaneId,
+/// The left side of a terminal row's metadata line. Shrinkable so it clips before reaching
+/// the right-side badges.
+fn render_metadata_left_content(
     left_content: MetadataLeftContent,
-    badge_mouse_states: &PaneRowBadgeMouseStates,
     appearance: &Appearance,
-    app: &AppContext,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let sub_text_color = theme.sub_text_color(theme.background());
-
-    let mut meta = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-    // Left: Shrinkable so it clips before reaching the right-side badges.
-    let left_element: Box<dyn Element> = match left_content {
+    match left_content {
         MetadataLeftContent::GitBranch(Some(branch)) if !branch.trim().is_empty() => {
             Shrinkable::new(
                 1.,
@@ -5513,8 +5633,24 @@ fn render_terminal_metadata_line(
         )
         .finish(),
         _ => Empty::new().finish(),
-    };
-    meta.add_child(left_element);
+    }
+}
+
+fn render_terminal_metadata_line(
+    terminal_view: &TerminalView,
+    pane_group_id: EntityId,
+    pane_id: PaneId,
+    left_content: MetadataLeftContent,
+    badge_mouse_states: &PaneRowBadgeMouseStates,
+    appearance: &Appearance,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let mut meta = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center);
+
+    meta.add_child(render_metadata_left_content(left_content, appearance));
 
     // Right: wrap badges in a container with left padding equal to the inter-chip gap (4px).
     // SpaceBetween treats this padding as part of the right element's natural width, so when the
@@ -7249,7 +7385,7 @@ fn typed_pane_warp_drive_object_type(typed: &TypedPane<'_>) -> Option<DriveObjec
         | TypedPane::Code(_)
         | TypedPane::File
         | TypedPane::Settings
-        | TypedPane::RestoredTerminal
+        | TypedPane::RestoredTerminal { .. }
         | TypedPane::Other => None,
     }
 }
@@ -7270,9 +7406,10 @@ fn render_detail_section(
         TypedPane::Notebook { .. } | TypedPane::Workflow { .. } | TypedPane::EnvVarCollection => {
             render_warp_drive_object_detail_section(props, appearance, app)
         }
-        TypedPane::File | TypedPane::Settings | TypedPane::RestoredTerminal | TypedPane::Other => {
-            Empty::new().finish()
-        }
+        TypedPane::File
+        | TypedPane::Settings
+        | TypedPane::RestoredTerminal { .. }
+        | TypedPane::Other => Empty::new().finish(),
     }
 }
 pub(super) struct DetailSidecarOverlay {
@@ -7555,6 +7692,32 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
                 }
             };
 
+            (title, subtitle)
+        } else if let TypedPane::RestoredTerminal { working_directory } = &props.typed {
+            // A restored terminal that hasn't been built yet: the two lines its row will
+            // have, both from where the session was (see
+            // `render_restored_terminal_row_content`).
+            let working_directory = restored_terminal_working_directory(*working_directory);
+            let title = render_pane_title_slot(
+                &props,
+                || {
+                    Text::new_inline(working_directory.clone(), font_family, 12.)
+                        .with_clip(ClipConfig::start())
+                        .with_color(main_text_color.into())
+                        .finish()
+                },
+                12.,
+                main_text_color,
+                ClipConfig::ellipsis(),
+                appearance,
+                app,
+            );
+            let subtitle = (!working_directory.is_empty()).then(|| {
+                Text::new_inline(working_directory.clone(), font_family, 10.)
+                    .with_clip(ClipConfig::start())
+                    .with_color(sub_text_color.into())
+                    .finish()
+            });
             (title, subtitle)
         } else {
             let title = render_pane_title_slot(

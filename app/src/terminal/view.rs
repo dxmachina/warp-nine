@@ -4415,11 +4415,14 @@ impl TerminalView {
             let active_block = model.block_list().active_block();
             (
                 active_block.has_active_filter(),
-                active_block.is_active_and_long_running(),
+                active_block.bootstrap_stage().is_done()
+                    && active_block.is_active_and_long_running(),
             )
         };
         // Output at the prompt (the shell starting, the prompt redrawing) is not something
-        // to point the user at; output from a running command is.
+        // to point the user at; output from a running command is. A shell that is slow to
+        // start counts as long running too, hence the check that this is a command typed
+        // after it had: without it, restored tabs came back marked.
         if is_command_running {
             self.tab_activity.record_output();
         }

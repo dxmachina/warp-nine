@@ -10,9 +10,11 @@
 //! record on-glass times. Either way `WARP_LATENCY_TRACE` names the file that receives
 //! the timestamps; `script/bench` drives this binary and reads that file.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use serde::Deserialize;
 use warp::integration_testing::terminal::util::ExpectedExitStatus;
 use warp::integration_testing::terminal::{
     assert_active_block_received_precmd, assert_command_executed,
@@ -23,6 +25,7 @@ use warp::integration_testing::view_getters::workspace_view;
 use warp::integration_testing::workspace::assert_tab_count;
 use warp::workspace::WorkspaceAction;
 use warp::workspace::tab_activity::TabMarker;
+use warp::workspace::tab_group::TabGroupId;
 use warp::workspace::tab_settings::IdleTabsKeepRecent;
 use warp_core::AppId;
 use warp_core::channel::{Channel, ChannelConfig, ChannelState, OzConfig, WarpServerConfig};
@@ -140,6 +143,213 @@ fn dispatch_to_workspace(app: &mut App, window_id: WindowId, action: WorkspaceAc
     app.update(|ctx| {
         ctx.dispatch_typed_action_for_view(window_id, workspace.id(), &action);
     });
+}
+
+/// What the `showcase` scenario sets up: read from the file `WARP_BENCH_SHOWCASE`
+/// names, which `script/bench` writes along with the made-up projects it refers to.
+#[derive(Deserialize)]
+struct Showcase {
+    tabs: Vec<ShowcaseTab>,
+    /// The tab left in front.
+    active: usize,
+    /// The picture's file name, in the directory `WARP_BENCH_SHOTS` names.
+    picture: String,
+}
+
+#[derive(Deserialize)]
+struct ShowcaseTab {
+    name: String,
+    /// Typed into the tab's shell, one after another.
+    #[serde(default)]
+    commands: Vec<String>,
+    /// Neighbouring tabs with the same group name become one group.
+    #[serde(default)]
+    group: Option<String>,
+    /// Whether the tab's group is folded. Read from the group's first tab.
+    #[serde(default)]
+    group_collapsed: bool,
+    /// How many days ago the tab was last used.
+    #[serde(default)]
+    days_idle: i64,
+    #[serde(default)]
+    marker: ShowcaseMarker,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ShowcaseMarker {
+    #[default]
+    None,
+    Unseen,
+    Working,
+    NeedsYou,
+}
+
+/// The steps of the `showcase` scenario, after the first tab is at its prompt.
+fn showcase_steps() -> Vec<TestStep> {
+    let path = std::env::var("WARP_BENCH_SHOWCASE")
+        .expect("the showcase scenario needs WARP_BENCH_SHOWCASE");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("could not read {path}: {error}"));
+    let showcase: Arc<Showcase> = Arc::new(
+        serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("{path} is not a showcase description: {error}")),
+    );
+    let mut steps = Vec::new();
+
+    for index in 1..showcase.tabs.len() {
+        steps.push(
+            TestStep::new("new tab")
+                .with_action(|app, window_id, _| {
+                    dispatch_to_workspace(app, window_id, WorkspaceAction::AddDefaultTab);
+                })
+                .set_timeout(Duration::from_secs(20))
+                .add_named_assertion("the tab exists", assert_tab_count(index + 1))
+                .add_named_assertion("new tab is at its prompt", move |app, window_id| {
+                    assert_single_terminal_in_tab_bootstrapped(app, window_id, index)
+                })
+                .set_post_step_pause(Duration::from_millis(200)),
+        );
+    }
+
+    for (index, tab) in showcase.tabs.iter().enumerate() {
+        if tab.commands.is_empty() {
+            continue;
+        }
+        steps.push(
+            TestStep::new("go to a tab")
+                .with_action(move |app, window_id, _| {
+                    dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(index));
+                })
+                .set_post_step_pause(Duration::from_millis(300)),
+        );
+        for command in &tab.commands {
+            steps.push(
+                TestStep::new("run a command in it")
+                    .with_typed_characters(&[command.as_str()])
+                    .with_keystrokes(&["enter"])
+                    .set_post_step_pause(Duration::from_millis(800)),
+            );
+        }
+    }
+
+    let arrangement = showcase.clone();
+    steps.push(
+        TestStep::new("name the tabs, make the groups, age the idle tabs")
+            .with_action(move |app, window_id, _| {
+                let workspace = workspace_view(app, window_id);
+                for (index, tab) in arrangement.tabs.iter().enumerate() {
+                    dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(index));
+                    dispatch_to_workspace(
+                        app,
+                        window_id,
+                        WorkspaceAction::SetActiveTabName(tab.name.clone()),
+                    );
+                }
+                // A group is made from its first tab and takes the tabs after it that name
+                // the same group. They are already next to each other, so no tab moves.
+                let mut folded = Vec::new();
+                let mut current: Option<(&str, TabGroupId)> = None;
+                for (index, tab) in arrangement.tabs.iter().enumerate() {
+                    let Some(name) = tab.group.as_deref() else {
+                        current = None;
+                        continue;
+                    };
+                    if let Some((_, group_id)) = current.filter(|(open, _)| *open == name) {
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::MoveTabToGroup {
+                                tab_index: index,
+                                group_id,
+                            },
+                        );
+                        continue;
+                    }
+                    dispatch_to_workspace(
+                        app,
+                        window_id,
+                        WorkspaceAction::NewTabGroupFromTab(index),
+                    );
+                    let Some(group_id) =
+                        workspace.read(app, |workspace, _| workspace.tab_group_id(index))
+                    else {
+                        panic!("tab {index} should be in the group just made from it");
+                    };
+                    workspace.update(app, |workspace, ctx| {
+                        workspace.set_tab_group_name(group_id, name.to_owned(), ctx);
+                    });
+                    if tab.group_collapsed {
+                        folded.push(group_id);
+                    }
+                    current = Some((name, group_id));
+                }
+                dispatch_to_workspace(
+                    app,
+                    window_id,
+                    WorkspaceAction::ActivateTab(arrangement.active),
+                );
+                for group_id in folded {
+                    dispatch_to_workspace(
+                        app,
+                        window_id,
+                        WorkspaceAction::ToggleTabGroupCollapsed(group_id),
+                    );
+                }
+                dispatch_to_workspace(app, window_id, WorkspaceAction::OpenVerticalTabsPanel);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs() as i64);
+                workspace.update(app, |workspace, ctx| {
+                    for (index, tab) in arrangement.tabs.iter().enumerate() {
+                        if tab.days_idle > 0 {
+                            let age = tab.days_idle * 24 * 60 * 60;
+                            workspace.set_tab_last_used_at(index, now - age);
+                        }
+                        // Output that will have gone quiet by the time of the picture.
+                        match tab.marker {
+                            ShowcaseMarker::Unseen => {
+                                workspace.record_tab_activity(index, TabMarker::Working, ctx)
+                            }
+                            ShowcaseMarker::NeedsYou => {
+                                workspace.record_tab_activity(index, TabMarker::NeedsYou, ctx)
+                            }
+                            ShowcaseMarker::None | ShowcaseMarker::Working => {}
+                        }
+                    }
+                    ctx.notify();
+                });
+            })
+            // Long enough for the output recorded above to count as quiet.
+            .set_post_step_pause(Duration::from_millis(3600)),
+    );
+
+    let working = showcase.clone();
+    steps.push(
+        TestStep::new("output in the tabs that are working now")
+            .with_action(move |app, window_id, _| {
+                workspace_view(app, window_id).update(app, |workspace, ctx| {
+                    for (index, tab) in working.tabs.iter().enumerate() {
+                        if tab.marker == ShowcaseMarker::Working {
+                            workspace.record_tab_activity(index, TabMarker::Working, ctx);
+                        }
+                    }
+                    ctx.notify();
+                });
+            })
+            .set_post_step_pause(Duration::from_millis(300)),
+    );
+    steps.push(
+        TestStep::new("picture: the showcase")
+            .with_take_screenshot(
+                shots_directory()
+                    .join(&showcase.picture)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .set_post_step_pause(Duration::from_millis(300)),
+    );
+    steps
 }
 
 fn scenario_steps(scenario: &str) -> Vec<TestStep> {
@@ -602,6 +812,11 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                     .set_post_step_pause(Duration::from_secs(3)),
             );
         }
+
+        // Not a measurement: the picture in the README. Made-up projects in named tabs,
+        // some of them in groups, some idle, some with markers, as the file
+        // `WARP_BENCH_SHOWCASE` names describes them.
+        "showcase" => steps.extend(showcase_steps()),
 
         other => panic!("unknown WARP_BENCH_SCENARIO {other:?}"),
     }

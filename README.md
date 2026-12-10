@@ -1,8 +1,38 @@
-# WarpNine
+<p align="center">
+  <img src="images/warpnine-icon.png" width="128" height="128" alt="The WarpNine icon: an amber block cursor trailing three streaks">
+</p>
 
-A personal fork of [Warp](https://github.com/warpdotdev/warp) with the account
-system, coding agent, and cloud backend removed. 857 MB to 79 MB. No sign-in, no
-telemetry.
+<h1 align="center">WarpNine</h1>
+
+<p align="center">
+  <b>The Warp terminal, and nothing else.</b><br>
+  No sign-in, no agent, no cloud, no telemetry. A tenth of the size.
+</p>
+
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#whats-in-it">What's in it</a> ·
+  <a href="#whats-new">What's new</a> ·
+  <a href="#the-numbers">The numbers</a> ·
+  <a href="#building">Building</a>
+</p>
+
+<p align="center">
+  <img src="images/screenshot.png" width="880" alt="WarpNine with its vertical tab list open beside a terminal showing a git log. The tabs carry coloured project badges and activity markers; one group is open, two are folded, and the Idle group is folded at the bottom.">
+</p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>79 MB</h3>installed, down from 857 MB</td>
+    <td align="center" width="25%"><h3>0.8 ms</h3>from keystroke to echo</td>
+    <td align="center" width="25%"><h3>0.36 s</h3>from launch to prompt</td>
+    <td align="center" width="25%"><h3>0</h3>accounts to create</td>
+  </tr>
+</table>
+
+WarpNine is a personal fork of [Warp](https://github.com/warpdotdev/warp). It keeps
+the terminal and takes out the account system, the coding agent and the cloud
+backend. You open it and you get a prompt.
 
 Not affiliated with or endorsed by Warp Dev, Inc.
 
@@ -19,32 +49,61 @@ code-signed, so SmartScreen warns on first run (More info, then Run anyway); it
 installs per-user by default. Checksums are on the
 [release page](https://github.com/dxmachina/warp-nine/releases/latest).
 
-## What it is
+## What's in it
 
-Warp's terminal: blocks, themes, Warpify shell integration, local completions (496
-command specs), workflows, keybindings, settings, the code editor (without syntax
-highlighting), and secret detection.
+Everything that makes Warp a good terminal:
+
+- Blocks, themes, keybindings and settings
+- Warpify shell integration and workflows
+- Local completions, from 496 command specs
+- The code editor (without syntax highlighting) and secret detection
 
 Sign-in, the agent, Warp Drive, shared sessions, the SSH remote server, settings
 sync, notifications, and onboarding are deleted, not disabled.
 
-## What was added
+## What's new
+
+Most of what the fork adds is in the vertical tab list, for people who keep a lot of
+projects open at once.
+
+<table>
+  <tr>
+    <td width="33%"><img src="images/tabs-markers.png" alt="Four tabs with coloured badges. One carries a ring, one a dot and one a yellow dot."></td>
+    <td width="33%"><img src="images/tabs-groups.png" alt="An open group named Client work with three tabs in it"></td>
+    <td width="33%"><img src="images/tabs-idle.png" alt="Two folded groups showing their members' colours as small squares, and the folded Idle group"></td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Badges and markers</b><br>
+      A tab wears its initials on a colour derived from its name, so a project
+      always gets the same badge. A ring means a background tab is producing
+      output, a solid dot means output you haven't seen, and yellow means a bell
+      or notification.
+    </td>
+    <td valign="top">
+      <b>A list that comes back as you left it</b><br>
+      Restored tabs are drawn at their final size and text from the first frame,
+      so nothing pops in at launch, and every group comes back open or folded,
+      whichever it was.
+    </td>
+    <td valign="top">
+      <b>Folded groups and Idle</b><br>
+      A folded group shows its members' colours as small squares. Tabs unused for
+      8 hours fold into the Idle group at the bottom; the 8 most recent, pinned
+      and grouped tabs stay out. Both numbers are adjustable.
+    </td>
+  </tr>
+</table>
+
+Also new:
 
 - **Its own app icon**: a block cursor trailing three streaks, amber on dark brown.
   Source: `app/channels/oss/icon/AppIcon.icon`.
-- **Project badges** on vertical tabs: the tab's initials on a colour derived from
-  its name, so a project always gets the same badge. Collapsed groups show their
-  members' colours as small squares.
-- **Activity markers**: a ring while a background tab is producing output, a solid
-  dot for unseen output, yellow for a bell or notification.
-- **Idle group**: tabs unused for 8 hours fold into a collapsed group at the bottom.
-  The 8 most recent, pinned and grouped tabs stay out. Both numbers are adjustable.
 - **Open folder in Finder / Explorer** from a tab's context menu or `alt-cmd-R`.
-- **A steady tab list at launch**: restored tabs are drawn at their final size and
-  text from the first frame, and collapsed groups stay collapsed.
 
 Badges and the Idle group can be turned off in the panel's settings or the Command
-Palette.
+Palette. The projects in the pictures are made up; `script/bench run showcase`
+takes the picture with your own theme and settings.
 
 ## Limitations
 
@@ -57,7 +116,9 @@ Palette.
 - Telemetry and crash reporting are compiled out and verified in the logs, but this
   has not been audited.
 
-## Size
+## The numbers
+
+### Size
 
 | | Stock Warp | WarpNine |
 |---|---|---|
@@ -69,7 +130,10 @@ Palette.
 
 Measured at `4e8698693`; the app icon has since added about 1.8 MB and the SSH
 removal taken off about 1 MB. The agent was not the main cost (about 22 MB of a
-395 MB arm64 slice). What was:
+395 MB arm64 slice).
+
+<details>
+<summary>What the main costs were</summary>
 
 | Change | Saved |
 |---|---|
@@ -85,7 +149,9 @@ removal taken off about 1 MB. The agent was not the main cost (about 22 MB of a
 Most of this is build profile and assets. Warp's cargo features are mostly runtime
 flags (`app/src/features.rs`), so turning one off hides UI but still compiles it in.
 
-## Latency
+</details>
+
+### Latency
 
 Measured with `script/bench` on an M3 Max, 5 December 2026. Median / 90th
 percentile, to frame submission.
@@ -100,6 +166,9 @@ percentile, to frame submission.
 | Launch to prompt, 45 saved shells | 0.45 to 0.70 s |
 | `cat` of 40 MB | 10 s |
 
+<details>
+<summary>What made it faster</summary>
+
 The October work (`180d00cce` to `303272b45`) took restoring a 22-tab session from
 3.7 s to 0.6 s and Enter-to-prompt in plain zsh from 111 ms to 11 ms. The fixes:
 
@@ -111,6 +180,8 @@ The October work (`180d00cce` to `303272b45`) took restoring a 22-tab session fr
   throttling.
 - Launch no longer runs a login shell for `PATH`, enumerates fonts twice, or opens
   unused SQLite connections.
+
+</details>
 
 Still slow and unprofiled: restoring costs about 2 ms per block in the front tab,
 and bulk output runs at about 4 MB/s.
@@ -188,6 +259,7 @@ script/bench run cat            # keystrokes into cat, stage by stage
 script/bench run restore        # launch from a copy of your session
 script/bench run tabpanel \
     --variant shot:WARP_BENCH_WINDOW=900x760   # screenshots of the tab panel
+script/bench run showcase       # the picture at the top of this page
 ```
 
 Timestamps come from `crates/warpui_core/src/latency.rs`, which compiles to nothing

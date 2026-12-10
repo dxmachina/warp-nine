@@ -11,8 +11,9 @@
     script/bench report FILE...             print the numbers from saved results
 
 Scenarios: launch, restore (launch from a copy of the installed app's saved
-session), enter, cat, raw, newtab, input, throughput, and two that take pictures
-of the vertical tabs panel instead of measuring: tabpanel and tabrestore.
+session), enter, cat, raw, newtab, input, throughput, and three that take pictures
+instead of measuring: tabpanel and tabrestore (the vertical tabs panel) and
+showcase (the README's picture: made-up projects, with your theme and settings).
 
 The benchmark app is a separate app (dev.warp.WarpNineBench). It keeps its data in
 its own profile, never opens a visible window in a scripted run, cannot take keyboard
@@ -59,7 +60,7 @@ LIVE_CONFIG_DIR = HOME / ".warp-oss"
 
 SCENARIOS = [
     "launch", "restore", "enter", "cat", "raw", "newtab", "input", "throughput", "tabpanel",
-    "tabrestore",
+    "tabrestore", "showcase",
 ]  # fmt: skip
 DEFAULT_COUNTS = {
     "launch": 1,
@@ -76,6 +77,8 @@ DEFAULT_COUNTS = {
     # Nor is this: saves a session of twelve tabs, starts again from it, and takes
     # pictures of the panel while the background tabs are built.
     "tabrestore": 1,
+    # Nor this: the picture in the README (see `build_showcase`).
+    "showcase": 1,
 }
 
 
@@ -380,6 +383,163 @@ def run_once(
         "exec_ns": started_ns,
         "records": records,
         "output_tail": tail,
+    }
+
+
+# ------------------------------------------------------------------------ showcase
+
+# The tabs in the README's picture: name, branch, group, whether the group is folded,
+# days since the tab was used, and its marker. Every project here is made up. The
+# front tab and the tabs with a dot can't be idle, and the settings copied from the
+# installed app may keep some recent tabs out of the Idle group whatever their age,
+# so there are three plain, recent tabs for that to keep.
+SHOWCASE_TABS = [
+    ("ATLAS", "main", None, False, 0, "none"),
+    ("LANTERN", "feature/offline-sync", None, False, 0, "working"),
+    ("KESTREL", "main", None, False, 0, "unseen"),
+    ("MOSAIC", "fix/retry-backoff", None, False, 0, "needs_you"),
+    ("JUNIPER", "spike/wasm", None, False, 0, "none"),
+    ("COMET", "main", None, False, 0, "none"),
+    ("ORCHARD", "docs/install", None, False, 0, "none"),
+    ("HARBOR", "main", "Client work", False, 0, "none"),
+    ("QUARTZ", "release/2.4", "Client work", False, 0, "none"),
+    ("NIMBUS", "develop", "Client work", False, 0, "none"),
+    ("DEPLOY", "main", "Infra", True, 0, "none"),
+    ("METRICS", "main", "Infra", True, 0, "none"),
+    ("GATEWAY", "main", "Infra", True, 0, "none"),
+    ("BLOG", "main", "Writing", True, 0, "none"),
+    ("HANDBOOK", "main", "Writing", True, 0, "none"),
+    ("TALKS", "main", "Writing", True, 0, "none"),
+    ("TIDEPOOL", "main", None, False, 3, "none"),
+    ("FERRY", "main", None, False, 5, "none"),
+    ("PRISM", "main", None, False, 9, "none"),
+    ("EMBER", "main", None, False, 12, "none"),
+    ("DELTA", "main", None, False, 20, "none"),
+]  # fmt: skip
+
+# What the front tab's project is made of: a commit is (message, {file: text}), and
+# the two in the middle are made on a branch and merged, so that the log has a shape.
+SHOWCASE_HISTORY = [
+    ("Start the tile server", {
+        "README.md": "# atlas\n\nA small map tile server.\n",
+        "Cargo.toml": '[package]\nname = "atlas"\nversion = "0.3.0"\nedition = "2024"\n',
+        "src/main.rs": "fn main() {\n    atlas::serve();\n}\n",
+    }),
+    ("Serve tiles from disk", {
+        "src/tiles.rs": "pub struct Tile {\n    pub zoom: u8,\n    pub x: u32,\n    pub y: u32,\n}\n",
+    }),
+    ("Add an LRU cache for decoded tiles", {
+        "src/cache.rs": "pub struct Cache {\n    capacity: usize,\n}\n",
+    }),
+    ("Render tiles at 2x", {
+        "src/render.rs": "pub fn render(scale: u8) {\n    let _ = scale;\n}\n",
+    }),
+    ("Pick the scale from the request", {
+        "src/render.rs": "pub fn render(scale: u8) {\n    assert!(scale == 1 || scale == 2);\n}\n",
+    }),
+    ("Cache: evict by bytes, not by count", {
+        "src/cache.rs": "pub struct Cache {\n    capacity_bytes: usize,\n    used_bytes: usize,\n}\n",
+    }),
+    ("Document the cache settings", {
+        "README.md": "# atlas\n\nA small map tile server.\n\n## Cache\n\n`ATLAS_CACHE_MB` sets its size.\n",
+    }),
+]  # fmt: skip
+SHOWCASE_BRANCHED = (3, 4)  # the commits of SHOWCASE_HISTORY made on a branch
+
+
+def build_showcase(world):
+    """Makes the made-up projects under `world` and returns the app's environment.
+
+    The shells get `world`/home as their home directory, so paths read as `~/...`
+    whatever this machine's are, and none of this machine's shell configuration,
+    git configuration or projects is involved.
+    """
+    home = world / "home"
+    projects = home / "Developer"
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "WarpNine",
+        "GIT_AUTHOR_EMAIL": "showcase@example.invalid",
+        "GIT_COMMITTER_NAME": "WarpNine",
+        "GIT_COMMITTER_EMAIL": "showcase@example.invalid",
+    }
+
+    def git(directory, *arguments, day=1):
+        # Fixed dates, so that the hashes in the picture are the same every time.
+        stamp = f"2026-11-{day:02d}T10:00:00+00:00"
+        env = dict(git_env, GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        subprocess.run(
+            ["git", "-C", str(directory), *arguments], env=env, check=True, capture_output=True
+        )
+
+    def commit(directory, message, files, day):
+        for name, text in files.items():
+            path = directory / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(directory, "add", "-A", day=day)
+        git(directory, "commit", "-q", "-m", message, day=day)
+
+    for name, branch, _, _, _, _ in SHOWCASE_TABS:
+        directory = projects / name.lower()
+        directory.mkdir(parents=True)
+        git(directory, "init", "-q", "-b", branch)
+        if name != SHOWCASE_TABS[0][0]:
+            commit(directory, "Start", {"README.md": f"# {name.lower()}\n"}, day=1)
+
+    front = projects / SHOWCASE_TABS[0][0].lower()
+    for index, (message, files) in enumerate(SHOWCASE_HISTORY):
+        if index == SHOWCASE_BRANCHED[0]:
+            git(front, "checkout", "-q", "-b", "retina-tiles")
+        commit(front, message, files, day=index + 1)
+        if index == SHOWCASE_BRANCHED[1]:
+            git(front, "checkout", "-q", SHOWCASE_TABS[0][1])
+            git(
+                front, "merge", "-q", "--no-ff", "-m", "Merge branch 'retina-tiles'",
+                "retina-tiles", day=index + 1,
+            )  # fmt: skip
+            git(front, "branch", "-q", "-d", "retina-tiles")
+    # Work in progress, for `git status` to report.
+    (front / "src" / "cache.rs").write_text(
+        "pub struct Cache {\n    capacity_bytes: usize,\n    used_bytes: usize,\n"
+        "    hits: u64,\n    misses: u64,\n}\n"
+    )
+    (front / "notes.md").write_text("- measure the hit rate before tuning\n")
+
+    zdotdir = world / "zdotdir"
+    zdotdir.mkdir()
+    (zdotdir / ".zshenv").write_text(
+        f"export HOME='{home}'\n"
+        # A new tab starts in the app's home directory, which is this machine's.
+        'cd "$HOME"\n'
+        "export CLICOLOR=1\n"
+        "export GIT_PAGER=cat\n"
+        "export GIT_CONFIG_GLOBAL=/dev/null\n"
+        "export GIT_CONFIG_NOSYSTEM=1\n"
+    )
+
+    tabs = []
+    for index, (name, _, group, collapsed, days_idle, marker) in enumerate(SHOWCASE_TABS):
+        commands = [f"cd ~/Developer/{name.lower()}"]
+        if index == 0:
+            commands += ["ls", "git log --oneline --graph -8", "git status -sb", "git diff --stat"]
+        tabs.append({
+            "name": name,
+            "commands": commands,
+            "group": group,
+            "group_collapsed": collapsed,
+            "days_idle": days_idle,
+            "marker": marker,
+        })  # fmt: skip
+    spec = world / "showcase.json"
+    spec.write_text(json.dumps({"tabs": tabs, "active": 0, "picture": "showcase.png"}))
+    return {
+        "WARP_BENCH_SHOWCASE": str(spec),
+        "WARP_BENCH_WINDOW": "1280x890",
+        "ZDOTDIR": str(zdotdir),
     }
 
 
@@ -742,6 +902,12 @@ def cmd_run(args):
     saved = []
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    world = None
+    if args.scenario == "showcase":
+        world = tempfile.TemporaryDirectory(prefix="warp-showcase-")
+        showcase_env = build_showcase(pathlib.Path(world.name).resolve())
+        # A variant's own settings (the window's size, say) win over the showcase's.
+        variants = [(name, {**showcase_env, **env}, binary) for name, env, binary in variants]
     for run in range(args.runs):
         for name, env, binary in variants:
             if args.scenario == "tabrestore":
@@ -774,6 +940,9 @@ def cmd_run(args):
     # Leave nothing of the benchmark's profile behind (with --restore-live it holds a
     # copy of the installed app's saved session).
     wipe("dev.warp.WarpNineBench")
+    if world:
+        world.cleanup()
+        print(f"picture: {RESULTS_DIR / 'shots' / 'showcase.png'}")
     print_summary(f"{args.scenario} ({args.shell} shell, {count} per run)", rows)
     print(f"\nresults: {RESULTS_DIR}/{stamp}-*")
 

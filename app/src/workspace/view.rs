@@ -3495,6 +3495,27 @@ impl Workspace {
         self.tabs.get(tab_index)?.group_id
     }
 
+    /// Names a tab group, so that a scripted run can show named groups without typing
+    /// into the rename editor. A group just made has that editor open over it, and
+    /// closing it would put its own text back as the name, so it is dismissed here.
+    #[cfg(feature = "integration_tests")]
+    pub fn set_tab_group_name(
+        &mut self,
+        group_id: TabGroupId,
+        name: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(group) = self.tab_groups.get_mut(&group_id) else {
+            return;
+        };
+        group.name = Some(name);
+        if self.current_workspace_state.tab_group_being_renamed() == Some(group_id) {
+            self.current_workspace_state.clear_tab_group_being_renamed();
+            self.clear_tab_group_name_editor(ctx);
+        }
+        ctx.notify();
+    }
+
     /// Backdates a tab, so that a scripted run can show the Idle group without waiting hours.
     #[cfg(feature = "integration_tests")]
     pub fn set_tab_last_used_at(&mut self, tab_index: usize, last_used_at: i64) {

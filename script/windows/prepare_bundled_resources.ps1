@@ -141,7 +141,7 @@ $AdditionalLicenses += @(
 
 $LicensesOutput = Join-Path $DestinationDir 'THIRD_PARTY_LICENSES.txt'
 Write-Output "Generating third-party licenses at $LicensesOutput"
-cargo about generate --workspace --manifest-path "$RepoRoot\Cargo.toml" -c "$RepoRoot\about.toml" -o "$LicensesOutput" "$RepoRoot\about.hbs"
+cargo about generate --workspace --manifest-path "$RepoRoot\Cargo.toml" -c "$RepoRoot\script\licenses\about.toml" -o "$LicensesOutput" "$RepoRoot\script\licenses\about.hbs"
 if (-Not $?) {
     Write-Error 'Failed to generate third-party licenses'
     exit 1

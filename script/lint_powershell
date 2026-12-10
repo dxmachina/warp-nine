@@ -5,7 +5,11 @@ param(
     [switch]$fix
 )
 
-$rulesFile = './.PSScriptAnalyzerSettings.psd1'
+# LOCAL FORK: the settings and the custom rules live in script/powershell_lint. The
+# rules' path is given in full here, so that it does not matter what a relative path
+# in the settings file is taken to be relative to.
+$rules = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'powershell_lint/PSScriptAnalyzerSettings.psd1')
+$rules.CustomRulePath = @(Join-Path $PSScriptRoot 'powershell_lint/PSScriptAnalyzerCustomRules.psm1')
 $sources = @(
     './app/assets/bundled/bootstrap/',
     './script/windows/'
@@ -14,7 +18,7 @@ $sources = @(
 foreach ($source in $sources) {
     Write-Output "Inspecting scripts in '$source'"
     $scriptAnalyzerParams = @{
-        Settings = $rulesFile
+        Settings = $rules
         Path = $source
         ReportSummary = $true
         Recurse = $true

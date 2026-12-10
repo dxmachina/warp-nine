@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="images/warpnine-icon.png" width="128" height="128" alt="The WarpNine icon: an amber block cursor trailing three streaks">
+  <img src="docs/images/warpnine-icon.png" width="128" height="128" alt="The WarpNine icon: an amber block cursor trailing three streaks">
 </p>
 
 <h1 align="center">WarpNine</h1>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="images/screenshot.png" width="880" alt="WarpNine with its vertical tab list open beside a terminal showing a git log. The tabs carry coloured project badges and activity markers; one group is open, two are folded, and the Idle group is folded at the bottom.">
+  <img src="docs/images/screenshot.png" width="880" alt="WarpNine with its vertical tab list open beside a terminal showing a git log. The tabs carry coloured project badges and activity markers; one group is open, two are folded, and the Idle group is folded at the bottom.">
 </p>
 
 <table align="center">
@@ -68,9 +68,9 @@ projects open at once.
 
 <table>
   <tr>
-    <td width="33%"><img src="images/tabs-markers.png" alt="Four tabs with coloured badges. One carries a ring, one a dot and one a yellow dot."></td>
-    <td width="33%"><img src="images/tabs-groups.png" alt="An open group named Client work with three tabs in it"></td>
-    <td width="33%"><img src="images/tabs-idle.png" alt="Two folded groups showing their members' colours as small squares, and the folded Idle group"></td>
+    <td width="33%"><img src="docs/images/tabs-markers.png" alt="Four tabs with coloured badges. One carries a ring, one a dot and one a yellow dot."></td>
+    <td width="33%"><img src="docs/images/tabs-groups.png" alt="An open group named Client work with three tabs in it"></td>
+    <td width="33%"><img src="docs/images/tabs-idle.png" alt="Two folded groups showing their members' colours as small squares, and the folded Idle group"></td>
   </tr>
   <tr>
     <td valign="top">
@@ -204,7 +204,7 @@ and bulk output runs at about 4 MB/s.
 
 Notebooks stay: their editor is the app's rich-text editor, used by code review.
 `warp_server_client` and `warp_server_auth` stay for API keys.
-[`EXCISION_MANIFEST.md`](EXCISION_MANIFEST.md) records each pass.
+[`EXCISION_MANIFEST.md`](docs/EXCISION_MANIFEST.md) records each pass.
 
 ## Building
 

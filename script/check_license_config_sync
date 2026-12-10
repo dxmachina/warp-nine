@@ -10,9 +10,9 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 python3 -c "
 import tomllib, sys
 
-with open('$REPO_ROOT/deny.toml', 'rb') as f:
+with open('$REPO_ROOT/script/licenses/deny.toml', 'rb') as f:
     deny = set(tomllib.load(f)['licenses']['allow'])
-with open('$REPO_ROOT/about.toml', 'rb') as f:
+with open('$REPO_ROOT/script/licenses/about.toml', 'rb') as f:
     about = set(tomllib.load(f)['accepted'])
 
 if deny != about:

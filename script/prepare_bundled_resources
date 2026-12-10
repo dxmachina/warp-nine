@@ -137,9 +137,9 @@ if [ -z "$NO_LICENSES" ]; then
   cargo about generate \
       --workspace \
       --manifest-path "$REPO_ROOT/Cargo.toml" \
-      -c "$REPO_ROOT/about.toml" \
+      -c "$REPO_ROOT/script/licenses/about.toml" \
       -o "$LICENSES_OUTPUT" \
-      "$REPO_ROOT/about.hbs"
+      "$REPO_ROOT/script/licenses/about.hbs"
 
   # Append additional (non-Cargo) third-party licenses.
   for entry in "${ADDITIONAL_LICENSES[@]}"; do

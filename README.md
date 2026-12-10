@@ -46,7 +46,8 @@ group can be turned off in the panel's settings popup or from the Command Palett
 - **Project badges.** A terminal tab shows the initials of its name, or of its
   folder if it has no name, on a colour derived from that, in place of the terminal
   icon every tab used to share. A colour picked by hand wins. A collapsed group
-  shows its members' colours as a block of small squares.
+  shows its members' colours as a block of small squares at the end of its header,
+  and its chevron points right.
 - **Idle group.** A tab not used for a while (8 hours by default) folds into a
   collapsed Idle group at the bottom of the list. The most recently used tabs (8 by
   default) always stay out, so a night away does not fold everything. Pinned tabs,

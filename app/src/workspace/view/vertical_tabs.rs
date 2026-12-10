@@ -375,7 +375,8 @@ fn render_project_badge(badge: &ProjectBadge, appearance: &Appearance) -> Box<dy
     .finish()
 }
 
-/// LOCAL FORK: what a collapsed group shows in place of its chevron.
+/// LOCAL FORK: what a collapsed group shows of its members, at the trailing end of its
+/// header.
 struct CollapsedGroupPreview {
     /// The project badges of its first few members, in tab order.
     badges: Vec<ProjectBadge>,
@@ -427,8 +428,9 @@ fn tab_project_badge(
     )
 }
 
-/// LOCAL FORK: the icon of a collapsed group: its members' project colours as a block of
-/// small squares, so that a folded group still says what is in it. One member shows its
+/// LOCAL FORK: what a collapsed group shows at the trailing end of its header: its members'
+/// project colours as a block of small squares, so that a folded group still says what is
+/// in it. One member shows its
 /// whole badge. With no badges to show (the setting is off, or no member is a terminal) it
 /// is the collage of pane kinds that upstream draws.
 fn render_collapsed_group_preview(
@@ -3024,14 +3026,15 @@ fn render_tab_group_header_icon_button(
     .finish()
 }
 
-/// Renders the header row for a tab group: leading icon (chevron when expanded,
-/// member icon collage when collapsed), title + "N tabs", and (on hover) kebab
-/// + close buttons. Single-clicking outside the per-button regions toggles
+/// Renders the header row for a tab group: leading chevron (down when expanded,
+/// right when collapsed), title + "N tabs", and at the trailing end the kebab
+/// + close buttons on hover, else a preview of the members when collapsed.
+/// Single-clicking outside the per-button regions toggles
 /// collapse; double-clicking opens the inline rename editor.
 ///
-/// `collapsed_preview` is what is shown in place of the chevron when the group is
-/// collapsed (LOCAL FORK: its members' project colours; upstream drew their pane kinds).
-/// Pass `None` when the group is expanded; the chevron is rendered instead.
+/// `collapsed_preview` is that preview (LOCAL FORK: the members' project colours, at
+/// the trailing end; upstream drew their pane kinds in place of the chevron).
+/// Pass `None` when the group is expanded.
 #[allow(clippy::too_many_arguments)]
 fn render_grouped_tabs_header(
     group: &TabGroup,
@@ -3052,29 +3055,30 @@ fn render_grouped_tabs_header(
     let sub_text_color = theme.sub_text_color(theme.background());
     let group_id = group.id;
 
-    // Collapsed groups show the icon collage (same component as horizontal tab
-    // groups) in place of the chevron, sized to VERTICAL_TABS_ICON_SIZE so
-    // the 2-icon variant matches the tab Summary Pair layout exactly.
-    let tab_group_icon = if is_collapsed {
-        render_collapsed_group_preview(collapsed_preview, appearance)
-    } else {
-        let chevron_button = render_tab_group_header_icon_button(
-            WarpIcon::ChevronDown,
-            TAB_GROUP_ICON_SIZE,
-            main_text_color,
-            internal_colors::fg_overlay_2(theme),
-            mouse_states.chevron.clone(),
-            Some(WorkspaceAction::ToggleTabGroupCollapsed(group_id)),
-        );
-        // Center the chevron in a `VERTICAL_TABS_ICON_SIZE` slot so the
-        // title aligns with member rows.
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::Center)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(chevron_button)
-            .finish()
-    };
+    // LOCAL FORK: the chevron is in the leading slot whether the group is open or not,
+    // pointing right when it is collapsed, so that a folded group says it will open.
+    // Upstream drew the collage of member icons there instead when collapsed; what is in
+    // the group is now shown at the trailing end of the header (see below).
+    let chevron_button = render_tab_group_header_icon_button(
+        if is_collapsed {
+            WarpIcon::ChevronRight
+        } else {
+            WarpIcon::ChevronDown
+        },
+        TAB_GROUP_ICON_SIZE,
+        main_text_color,
+        internal_colors::fg_overlay_2(theme),
+        mouse_states.chevron.clone(),
+        Some(WorkspaceAction::ToggleTabGroupCollapsed(group_id)),
+    );
+    // Center the chevron in a `VERTICAL_TABS_ICON_SIZE` slot so the
+    // title aligns with member rows.
+    let tab_group_icon = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(chevron_button)
+        .finish();
     let tab_group_icon = ConstrainedBox::new(tab_group_icon)
         .with_width(VERTICAL_TABS_ICON_SIZE)
         .with_height(VERTICAL_TABS_ICON_SIZE)
@@ -3110,6 +3114,7 @@ fn render_grouped_tabs_header(
         .with_child(subtitle)
         .finish();
 
+    let group_pinned = FeatureFlag::PinnedTabs.is_enabled() && group.pinned;
     let action_buttons = if show_action_buttons {
         let kebab_button = SavePosition::new(
             render_tab_group_header_icon_button(
@@ -3141,11 +3146,24 @@ fn render_grouped_tabs_header(
             .with_child(kebab_button)
             .with_child(close_button)
             .finish()
+    } else if is_collapsed {
+        // LOCAL FORK: what is in the folded group, where the buttons go on hover. A pinned
+        // group has its pin in the corner here, so the preview stands clear of it.
+        Container::new(render_collapsed_group_preview(
+            collapsed_preview,
+            appearance,
+        ))
+        .with_margin_left(ICON_WITH_STATUS_GAP)
+        .with_margin_right(if group_pinned {
+            PIN_INDICATOR_ICON_SIZE
+        } else {
+            0.
+        })
+        .finish()
     } else {
         Empty::new().finish()
     };
 
-    let group_pinned = FeatureFlag::PinnedTabs.is_enabled() && group.pinned;
     let row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
@@ -3661,23 +3679,24 @@ fn render_idle_tabs_header(
     let main_text_color = theme.main_text_color(theme.background());
     let sub_text_color = theme.sub_text_color(theme.background());
 
-    let icon = if is_collapsed {
-        render_collapsed_group_preview(collapsed_preview, appearance)
-    } else {
-        Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_main_axis_alignment(MainAxisAlignment::Center)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(render_tab_group_header_icon_button(
-                WarpIcon::ChevronDown,
-                TAB_GROUP_ICON_SIZE,
-                main_text_color,
-                internal_colors::fg_overlay_2(theme),
-                mouse_states.chevron.clone(),
-                Some(WorkspaceAction::ToggleIdleTabsCollapsed),
-            ))
-            .finish()
-    };
+    // As in `render_grouped_tabs_header`: the chevron leads in both states.
+    let icon = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::Center)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(render_tab_group_header_icon_button(
+            if is_collapsed {
+                WarpIcon::ChevronRight
+            } else {
+                WarpIcon::ChevronDown
+            },
+            TAB_GROUP_ICON_SIZE,
+            main_text_color,
+            internal_colors::fg_overlay_2(theme),
+            mouse_states.chevron.clone(),
+            Some(WorkspaceAction::ToggleIdleTabsCollapsed),
+        ))
+        .finish();
     let icon = ConstrainedBox::new(icon)
         .with_width(VERTICAL_TABS_ICON_SIZE)
         .with_height(VERTICAL_TABS_ICON_SIZE)
@@ -3706,13 +3725,35 @@ fn render_idle_tabs_header(
         )
         .finish();
 
-    let row = Flex::row()
+    let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
+        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-        .with_spacing(ICON_WITH_STATUS_GAP)
-        .with_child(icon)
-        .with_child(Shrinkable::new(1., text_column).finish())
-        .finish();
+        .with_child(
+            Shrinkable::new(
+                1.,
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(ICON_WITH_STATUS_GAP)
+                    .with_child(icon)
+                    .with_child(Shrinkable::new(1., text_column).finish())
+                    .finish(),
+            )
+            .finish(),
+        );
+    if is_collapsed {
+        // What is in the folded group, at the trailing end as for a tab group.
+        row.add_child(
+            Container::new(render_collapsed_group_preview(
+                collapsed_preview,
+                appearance,
+            ))
+            .with_margin_left(ICON_WITH_STATUS_GAP)
+            .finish(),
+        );
+    }
+    let row = row.finish();
 
     Hoverable::new(mouse_states.header.clone(), move |state| {
         let mut container = Container::new(row)

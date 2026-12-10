@@ -61,4 +61,11 @@ plutil -insert CFBundleIconName -string "AppIcon" "$APP_BUNDLE_PATH/Contents/Inf
 # Get the app name from the bundle
 APP_NAME=$(basename "$APP_BUNDLE_PATH" .app)
 
+# LOCAL FORK: `cargo bundle` writes <App>.icns from the channel's flat PNG, and
+# Info.plist named that file until the lines above. Once AppIcon.icns is in
+# place nothing reads the old one, so drop its 0.4MB.
+if [[ -f "$BUNDLED_RESOURCES_DIR/AppIcon.icns" ]]; then
+    rm -f "$BUNDLED_RESOURCES_DIR/$APP_NAME.icns"
+fi
+
 echo "Icon compiled successfully."

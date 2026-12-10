@@ -1,0 +1,5 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- WarpNine app icon: a block cursor at warp. Author: Sebastian Katz -->
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2A1710"/><stop offset="1" stop-color="#0B0605"/></linearGradient><radialGradient id="glow" cx="700" cy="512" r="520" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF7A3D" stop-opacity="0.28"/><stop offset="1" stop-color="#FF7A3D" stop-opacity="0"/></radialGradient></defs>
+<rect width="1024" height="1024" fill="url(#bg)"/><rect width="1024" height="1024" fill="url(#glow)"/>
+</svg>

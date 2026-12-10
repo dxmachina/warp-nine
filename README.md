@@ -57,6 +57,10 @@ group can be turned off in the panel's settings popup or from the Command Palett
   producing output, a solid dot for output not yet seen, and a yellow dot when a
   program rang the bell or sent a notification.
 
+The app also has its own icon, a block cursor trailing three streaks, in place of
+upstream's glyph. Its source is the Icon Composer document in
+`app/channels/oss/icon/AppIcon.icon`.
+
 ## Limitations
 
 - Nobody supports this build. It is signed so that it opens cleanly, not because

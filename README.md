@@ -10,9 +10,9 @@ Not affiliated with or endorsed by Warp Dev, Inc.
 
 | | For | Size | Minimum OS |
 |---|---|---|---|
-| **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 31 MB | macOS 11.0 |
-| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel | 33 MB | macOS 10.14 |
-| **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/download/v9.2026.08.28.15.54.180d00cce/WarpNineSetup.exe)** | Windows x64 | 35 MB | Windows 10 |
+| **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 32 MB | macOS 11.0 |
+| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel | 35 MB | macOS 10.14 |
+| **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNineSetup.exe)** | Windows x64 | 33 MB | Windows 10 |
 
 Open the image and drag WarpNine to Applications. The build is Developer ID signed
 and notarized, so it opens without a Gatekeeper prompt. To verify a download, run
@@ -20,12 +20,10 @@ and notarized, so it opens without a Gatekeeper prompt. To verify a download, ru
 `source=Notarized Developer ID`. Per-build checksums are on the
 [release page](https://github.com/dxmachina/warp-nine/releases/latest).
 
-The Windows installer is the August 28 build from the
-[`v9.2026.08.28` release](https://github.com/dxmachina/warp-nine/releases/tag/v9.2026.08.28.15.54.180d00cce),
-which predates the [latency work](#latency). It is not code-signed, so SmartScreen
-warns on first run (More info, then Run anyway); its SHA-256 is on that release
-page. It installs per-user by default (a dialog offers all-users) and has only
-been exercised on one Windows 11 machine.
+The Windows installer is built from the same commit as the disk images. It is not
+code-signed, so SmartScreen warns on first run (More info, then Run anyway); its
+SHA-256 is on the release page. It installs per-user by default (a dialog offers
+all-users) and has only been exercised on one Windows 11 machine.
 
 ## What it is
 
@@ -38,11 +36,12 @@ sync, notifications, and onboarding are deleted rather than disabled.
 
 ## What was added
 
-Four things for keeping a long list of vertical tabs usable. The badges and the Idle
+Five things for keeping a long list of vertical tabs usable. The badges and the Idle
 group can be turned off in the panel's settings popup or from the Command Palette.
 
-- **Open folder in Finder.** A tab's context menu, and `alt-cmd-R` for the active
-  tab, open the session's working directory in the file manager.
+- **Open folder in Finder** (Explorer on Windows). A tab's context menu, and
+  `alt-cmd-R` for the active tab, open the session's working directory in the file
+  manager.
 - **Project badges.** A terminal tab shows the initials of its name, or of its
   folder if it has no name, on a colour derived from that, in place of the terminal
   icon every tab used to share. A colour picked by hand wins. A collapsed group
@@ -57,6 +56,10 @@ group can be turned off in the panel's settings popup or from the Command Palett
 - **Activity markers.** A dot on a background tab's icon: a ring while a command is
   producing output, a solid dot for output not yet seen, and a yellow dot when a
   program rang the bell or sent a notification.
+- **A list that holds still at launch.** Restored tabs are drawn at their final
+  size, badge and text from the first frame, from what was saved with the session,
+  instead of growing and changing as each terminal is built. Collapsed groups stay
+  collapsed across restarts.
 
 The app also has its own icon, a block cursor trailing three streaks, in place of
 upstream's glyph. Its source is the Icon Composer document in
@@ -69,11 +72,9 @@ upstream's glyph. Its source is the Icon Composer document in
 - Whole subsystems are deleted, so rebasing on upstream gets harder over time.
 - macOS is the primary platform. Both architectures build, but only arm64 is used
   daily. The Intel build has been verified as far as a notarized launch under
-  Rosetta and has never run on Intel hardware. Windows x64 built and ran at
-  `180d00cce` (terminal sessions, blocks, session restore, and the Inno Setup
-  installer all verified on one machine) but is unsigned and much less exercised;
-  nothing since has been compiled for Windows. Linux code is present but
-  unexercised.
+  Rosetta and has never run on Intel hardware. Windows x64 builds from the same
+  commit and runs on one Windows 11 machine, but is unsigned and much less
+  exercised; the Explorer entry is untried there. Linux code is present but unexercised.
 - Telemetry and crash reporting are compiled out and verified in the logs, but this
   is one person's fork and has not been audited.
 
@@ -368,9 +369,12 @@ pointing at LLVM's `bin`):
 # -> script\windows\Output\WarpNineSetup.exe
 ```
 
+For a release, add `-RELEASE_TAG <tag>`: without it the binary's version
+resource and About read `v0`.
+
 The binary lands in `target\x86_64-pc-windows-msvc\rlto\warp-nine.exe`. To run it
 from there rather than installing, copy `conpty.dll`, `dxcompiler.dll`,
-`dxil.dll`, and `x64\OpenConsole.exe` in from `app\assets\windows\x64`; the
+`dxil.dll`, and `OpenConsole.exe` in from `app\assets\windows\x64`; the
 build script puts them in `target\rlto` instead because it does not account for
 `--target` (noted in the manifest). The installer stages them from the assets
 directory and is unaffected. The 663 PowerShell cmdlet completion specs removed

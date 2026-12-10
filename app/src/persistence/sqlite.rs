@@ -903,6 +903,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                 warp_drive_index_width: window.warp_drive_index_width,
                 left_panel_open: Some(window.left_panel_open),
                 vertical_tabs_panel_open: Some(window.vertical_tabs_panel_open),
+                idle_tabs_collapsed: Some(window.idle_tabs_collapsed),
                 fullscreen_state: window.fullscreen_state as i32,
                 agent_management_filters: window
                     .agent_management_filters
@@ -1182,6 +1183,7 @@ fn save_pane_state(
                 input_config: None,
                 conversation_ids: None,
                 active_conversation_id: None,
+                tab_row: serde_json::to_string(&terminal_snapshot.tab_row).ok(),
             };
 
             diesel::insert_into(schema::terminal_panes::dsl::terminal_panes)
@@ -1999,6 +2001,10 @@ fn read_node(conn: &mut SqliteConnection, node: model::PaneNode) -> Result<PaneN
                         shell_launch_data,
                         llm_model_override: terminal_pane.llm_model_override,
                         active_profile_id,
+                        tab_row: terminal_pane
+                            .tab_row
+                            .and_then(|row| serde_json::from_str(&row).ok())
+                            .unwrap_or_default(),
                     })
                 }
                 NOTEBOOK_PANE_KIND => {
@@ -2439,6 +2445,9 @@ fn read_sqlite_data(
                         warp_drive_index_width: window.warp_drive_index_width,
                         left_panel_open: window_left_panel_open,
                         vertical_tabs_panel_open: window.vertical_tabs_panel_open.unwrap_or(false),
+                        // LOCAL FORK: a session saved before this was recorded starts folded, as
+                        // the group always did.
+                        idle_tabs_collapsed: window.idle_tabs_collapsed.unwrap_or(true),
                         fullscreen_state: fullscreen_state_val,
                         left_panel_width,
                         right_panel_width,

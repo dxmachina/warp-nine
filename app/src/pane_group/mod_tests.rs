@@ -1119,6 +1119,7 @@ fn restored_terminal_leaf(uuid: u8, is_focused: bool, is_active: bool) -> PaneNo
             is_read_only: false,
             llm_model_override: None,
             active_profile_id: None,
+            tab_row: Default::default(),
         }),
     })
 }

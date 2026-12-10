@@ -17,7 +17,7 @@ use super::{
 };
 use crate::app_state::{
     AppState, CodePaneSnapShot, CodePaneTabSnapshot, LeafContents, LeafSnapshot, PaneNodeSnapshot,
-    PaneUuid, TabGroupSnapshot, TabSnapshot, TerminalPaneSnapshot, WindowSnapshot,
+    PaneUuid, TabGroupSnapshot, TabRowSnapshot, TabSnapshot, TerminalPaneSnapshot, WindowSnapshot,
 };
 use crate::cloud_object::{CloudObjectPermissions, Owner};
 use crate::code::editor_management::CodeSource;
@@ -367,6 +367,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
                     is_read_only: false,
                     llm_model_override: None,
                     active_profile_id: None,
+                    tab_row: Default::default(),
                 }),
             }),
             default_directory_color: None,
@@ -387,6 +388,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
         warp_drive_index_width: None,
         left_panel_open: false,
         vertical_tabs_panel_open,
+        idle_tabs_collapsed: true,
         left_panel_width: None,
         right_panel_width: None,
         agent_management_filters: None,
@@ -428,6 +430,65 @@ fn test_sqlite_round_trips_vertical_tabs_panel_open() {
     );
 }
 
+/// LOCAL FORK: the row text saved for a terminal pane, and the Idle group's fold.
+#[test]
+fn test_sqlite_round_trips_tab_row_and_idle_tabs_collapsed() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let database_path = tempdir.path().join("warp.sqlite");
+    let mut conn = setup_database(&database_path).expect("database should initialize");
+
+    let tab_row = TabRowSnapshot {
+        git_branch: Some("feature/tabs".to_string()),
+        shell_title: Some("~/Projects/warp".to_string()),
+        last_command: Some("cargo test".to_string()),
+    };
+    let mut window = test_terminal_window_snapshot(true);
+    window.idle_tabs_collapsed = false;
+    let PaneNodeSnapshot::Leaf(leaf) = &mut window.tabs[0].root else {
+        panic!("the test window's tab should be a single pane");
+    };
+    let LeafContents::Terminal(terminal) = &mut leaf.contents else {
+        panic!("the test window's pane should be a terminal");
+    };
+    terminal.tab_row = tab_row.clone();
+
+    let app_state = AppState {
+        // The second window keeps the defaults: nothing saved for the row, group folded.
+        windows: vec![window, test_terminal_window_snapshot(false)],
+        active_window_index: Some(0),
+        block_lists: Default::default(),
+        running_mcp_servers: Default::default(),
+    };
+
+    save_app_state(&mut conn, &app_state).expect("app state should save");
+
+    let restored = read_sqlite_data(&mut conn, None, PersistedDataScope::Full)
+        .expect("app state should load")
+        .app_state
+        .expect("app state should be present for the full scope");
+
+    let restored_rows = restored
+        .windows
+        .iter()
+        .map(|window| match &window.tabs[0].root {
+            PaneNodeSnapshot::Leaf(LeafSnapshot {
+                contents: LeafContents::Terminal(terminal),
+                ..
+            }) => terminal.tab_row.clone(),
+            other => panic!("expected a terminal pane, got {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(restored_rows, vec![tab_row, TabRowSnapshot::default()]);
+    assert_eq!(
+        restored
+            .windows
+            .iter()
+            .map(|window| window.idle_tabs_collapsed)
+            .collect::<Vec<_>>(),
+        vec![false, true]
+    );
+}
+
 #[test]
 fn test_sqlite_round_trips_custom_vertical_tabs_title() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
@@ -452,6 +513,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                         is_read_only: false,
                         llm_model_override: None,
                         active_profile_id: None,
+                        tab_row: Default::default(),
                     }),
                 }),
                 default_directory_color: None,
@@ -472,6 +534,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
             warp_drive_index_width: None,
             left_panel_open: false,
             vertical_tabs_panel_open: false,
+            idle_tabs_collapsed: true,
             left_panel_width: None,
             right_panel_width: None,
             agent_management_filters: None,
@@ -551,6 +614,7 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
             warp_drive_index_width: None,
             left_panel_open: false,
             vertical_tabs_panel_open: false,
+            idle_tabs_collapsed: true,
             left_panel_width: None,
             right_panel_width: None,
             agent_management_filters: None,
@@ -615,6 +679,7 @@ fn test_sqlite_round_trips_tab_groups() {
                 is_read_only: false,
                 llm_model_override: None,
                 active_profile_id: None,
+                tab_row: Default::default(),
             }),
         }),
         default_directory_color: None,
@@ -641,6 +706,7 @@ fn test_sqlite_round_trips_tab_groups() {
                 is_read_only: false,
                 llm_model_override: None,
                 active_profile_id: None,
+                tab_row: Default::default(),
             }),
         }),
         default_directory_color: None,
@@ -665,6 +731,7 @@ fn test_sqlite_round_trips_tab_groups() {
             warp_drive_index_width: None,
             left_panel_open: false,
             vertical_tabs_panel_open: false,
+            idle_tabs_collapsed: true,
             left_panel_width: None,
             right_panel_width: None,
             agent_management_filters: None,
@@ -734,6 +801,7 @@ fn test_sqlite_round_trips_pinned_state() {
                 is_read_only: false,
                 llm_model_override: None,
                 active_profile_id: None,
+                tab_row: Default::default(),
             }),
         }),
         default_directory_color: None,
@@ -760,6 +828,7 @@ fn test_sqlite_round_trips_pinned_state() {
                 is_read_only: false,
                 llm_model_override: None,
                 active_profile_id: None,
+                tab_row: Default::default(),
             }),
         }),
         default_directory_color: None,
@@ -786,6 +855,7 @@ fn test_sqlite_round_trips_pinned_state() {
                 is_read_only: false,
                 llm_model_override: None,
                 active_profile_id: None,
+                tab_row: Default::default(),
             }),
         }),
         default_directory_color: None,
@@ -810,6 +880,7 @@ fn test_sqlite_round_trips_pinned_state() {
             warp_drive_index_width: None,
             left_panel_open: false,
             vertical_tabs_panel_open: false,
+            idle_tabs_collapsed: true,
             left_panel_width: None,
             right_panel_width: None,
             agent_management_filters: None,

@@ -43,6 +43,8 @@ pub struct Window {
     pub agent_management_filters: Option<String>,
     pub left_panel_open: Option<bool>,
     pub vertical_tabs_panel_open: Option<bool>,
+    /// LOCAL FORK: whether the vertical tabs panel's Idle group was folded.
+    pub idle_tabs_collapsed: Option<bool>,
 }
 
 #[derive(Identifiable, Insertable, Queryable)]
@@ -340,6 +342,8 @@ pub struct NewWindow {
     pub agent_management_filters: Option<String>,
     pub left_panel_open: Option<bool>,
     pub vertical_tabs_panel_open: Option<bool>,
+    /// LOCAL FORK: whether the vertical tabs panel's Idle group was folded.
+    pub idle_tabs_collapsed: Option<bool>,
 }
 
 #[derive(Identifiable, Queryable, Associations)]
@@ -429,6 +433,9 @@ pub struct TerminalPane {
     pub conversation_ids: Option<String>,
     /// The active conversation ID if the agent view was open in fullscreen mode.
     pub active_conversation_id: Option<String>,
+    /// LOCAL FORK: serialized JSON of what the pane's row in the tab list showed when the
+    /// session was saved (the app's `TabRowSnapshot`).
+    pub tab_row: Option<String>,
 }
 
 #[derive(Identifiable, Queryable, Selectable)]
@@ -607,6 +614,9 @@ pub struct NewTerminalPane {
     pub conversation_ids: Option<String>,
     /// The active conversation ID if the agent view was open in fullscreen mode.
     pub active_conversation_id: Option<String>,
+    /// LOCAL FORK: serialized JSON of what the pane's row in the tab list showed when the
+    /// session was saved (the app's `TabRowSnapshot`).
+    pub tab_row: Option<String>,
 }
 
 #[derive(Insertable)]

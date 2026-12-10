@@ -52,7 +52,8 @@ group can be turned off in the panel's settings popup or from the Command Palett
   collapsed Idle group at the bottom of the list. The most recently used tabs (8 by
   default) always stay out, so a night away does not fold everything. Pinned tabs,
   grouped tabs, and tabs with something to report stay out too. Using an idle tab
-  puts it back where it was. A tab's last use is saved with the session.
+  puts it back where it was. A tab's last use is saved with the session, and so is
+  whether the group was folded.
 - **Activity markers.** A dot on a background tab's icon: a ring while a command is
   producing output, a solid dot for output not yet seen, and a yellow dot when a
   program rang the bell or sent a notification.
@@ -340,8 +341,10 @@ script/bench run tabrestore \
 
 The `tabpanel` and `tabrestore` scenarios write PNGs to `target/bench/results/shots/`,
 which is how a change to the interface can be looked at without showing a window.
-`tabrestore` saves a session of twelve tabs, starts again from it, and takes a picture
-about every half second while the background tabs are built.
+`tabrestore` saves a session of twelve tabs, starts again from it, and takes twenty
+pictures about a quarter of a second apart while the background tabs are built. Every
+picture should be the same: a restored tab's row is drawn from the branch, title and
+last command saved with the session until its terminal has its own.
 
 The copy is the `warp-nine-bench` binary, built only with the `bench` cargo feature;
 the timestamps come from `crates/warpui_core/src/latency.rs`, which compiles to

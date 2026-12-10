@@ -3388,3 +3388,61 @@ fn test_unused_tabs_are_idle_until_used_again() {
         });
     })
 }
+
+/// LOCAL FORK: a restored tab used to be placed like a new tab, which made it join the
+/// group of the tab restored before it and so expanded that group: every collapsed group
+/// came back open. The Idle group's fold was not saved at all.
+#[test]
+fn test_restore_keeps_a_collapsed_tab_group_and_the_idle_group_fold() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+        let (group_id, snapshot) = workspace.update(&mut app, |workspace, ctx| {
+            workspace.handle_action(
+                &WorkspaceAction::SelectNewSessionMenuItem(NewSessionMenuItem::CreateNewTabGroup),
+                ctx,
+            );
+            let group_id = workspace.tabs[0]
+                .group_id
+                .expect("active tab should be in a group");
+            // Two members first, then tabs outside the group.
+            workspace.add_terminal_tab(false, ctx);
+            workspace.add_terminal_tab(false, ctx);
+            assert!(workspace.tabs.len() >= 3);
+            for (index, tab) in workspace.tabs.iter_mut().enumerate() {
+                tab.group_id = (index < 2).then_some(group_id);
+            }
+
+            workspace.handle_action(&WorkspaceAction::ToggleTabGroupCollapsed(group_id), ctx);
+            assert!(workspace.tab_groups[&group_id].collapsed);
+            assert!(workspace.vertical_tabs_panel.idle_tabs_collapsed);
+            workspace.handle_action(&WorkspaceAction::ToggleIdleTabsCollapsed, ctx);
+
+            (group_id, workspace.snapshot(ctx.window_id(), false, ctx))
+        });
+        assert!(!snapshot.idle_tabs_collapsed);
+        let saved_group_ids = snapshot
+            .tabs
+            .iter()
+            .map(|tab| tab.group_id)
+            .collect::<Vec<_>>();
+        assert_eq!(saved_group_ids[..3], [Some(group_id), Some(group_id), None]);
+
+        let restored = restored_workspace(&mut app, snapshot);
+        restored.read(&app, |restored, _| {
+            assert_eq!(
+                restored
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.group_id)
+                    .collect::<Vec<_>>(),
+                saved_group_ids
+            );
+            assert!(restored.tab_groups[&group_id].collapsed);
+            assert!(!restored.vertical_tabs_panel.idle_tabs_collapsed);
+        });
+    })
+}

@@ -34,6 +34,7 @@ use warpui::{AppContext, EntityId, SingletonEntity, ViewHandle, WindowId};
 
 use super::{render_group_member_icon_collage, select_unique_pane_kinds};
 use crate::FeatureFlag;
+use crate::app_state::TabRowSnapshot;
 use crate::appearance::Appearance;
 use crate::cloud_object::DriveObjectType;
 use crate::cloud_object::styling::warp_drive_icon_color;
@@ -1139,13 +1140,11 @@ impl ProjectBadge {
         let working_directory = match typed {
             TypedPane::Terminal(terminal_pane) => {
                 let terminal_view = terminal_pane.terminal_view(app).as_ref(app);
-                terminal_view
-                    .pwd()
-                    .or_else(|| terminal_view.startup_directory())
+                terminal_view.tab_row_directory()
             }
-            TypedPane::RestoredTerminal { working_directory } => {
-                working_directory.map(str::to_owned)
-            }
+            TypedPane::RestoredTerminal {
+                working_directory, ..
+            } => working_directory.map(str::to_owned),
             TypedPane::Code(_)
             | TypedPane::File
             | TypedPane::Notebook { .. }
@@ -3966,10 +3965,14 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
             appearance,
             app,
         )
-    } else if let TypedPane::RestoredTerminal { working_directory } = &props.typed {
+    } else if let TypedPane::RestoredTerminal {
+        working_directory,
+        row,
+    } = &props.typed
+    {
         render_restored_terminal_row_content(
             &props,
-            &restored_terminal_working_directory(*working_directory),
+            &RestoredTerminalRow::new(*working_directory, *row),
             appearance,
             app,
         )
@@ -4046,15 +4049,23 @@ enum TypedPane<'a> {
     Terminal(&'a TerminalPane),
     Code(&'a CodePane),
     File,
-    Notebook { is_plan: bool },
-    Workflow { is_ai_prompt: bool },
+    Notebook {
+        is_plan: bool,
+    },
+    Workflow {
+        is_ai_prompt: bool,
+    },
     Settings,
     EnvVarCollection,
     // LOCAL FORK: `EnvironmentManagement` went with the cloud Environments settings page,
     // which was the only backing view for that pane kind.
     // A restored terminal whose terminal hasn't been built yet. Shown as the terminal it
     // will become, from the one thing known about it: where the session was.
-    RestoredTerminal { working_directory: Option<&'a str> },
+    RestoredTerminal {
+        working_directory: Option<&'a str>,
+        /// What the row showed when the session was saved.
+        row: Option<&'a TabRowSnapshot>,
+    },
     Other,
 }
 
@@ -4202,7 +4213,7 @@ fn build_vertical_tabs_summary_data(
                 let terminal_view = terminal_view.as_ref(app);
                 has_unread_activity |=
                     has_unread_activity_for_terminal_view(terminal_view.id(), app);
-                let title_text = terminal_view.terminal_title_from_shell();
+                let title_text = terminal_view.tab_row_shell_title();
                 let working_directory = resolved_terminal_working_directory(terminal_view, app);
                 let working_directory_text = working_directory
                     .clone()
@@ -4280,7 +4291,9 @@ fn build_vertical_tabs_summary_data(
                     &pane_title,
                 );
             }
-            TypedPane::RestoredTerminal { working_directory } => {
+            TypedPane::RestoredTerminal {
+                working_directory, ..
+            } => {
                 push_normalized_unique_summary_label(
                     &mut primary_labels,
                     &mut primary_seen,
@@ -4524,7 +4537,7 @@ fn terminal_pane_search_text_fragments(
 ) -> Vec<String> {
     let terminal_view = terminal_pane.terminal_view(app);
     let terminal_view = terminal_view.as_ref(app);
-    let title_text = terminal_view.terminal_title_from_shell();
+    let title_text = terminal_view.tab_row_shell_title();
     let working_directory = resolved_terminal_working_directory(terminal_view, app)
         .unwrap_or_else(|| title_text.clone());
     let agent_text = terminal_agent_text(terminal_view, app);
@@ -4753,6 +4766,7 @@ impl PaneGroup {
             // EnvironmentManagement with the cloud Environments settings page.
             IPaneType::DeferredPlaceholder => TypedPane::RestoredTerminal {
                 working_directory: self.deferred_pane_working_directory(pane_id),
+                row: self.deferred_pane_tab_row(pane_id),
             },
             IPaneType::GetStarted | IPaneType::NetworkLog => TypedPane::Other,
             #[cfg(test)]
@@ -4811,6 +4825,39 @@ fn restored_terminal_working_directory(working_directory: Option<&str>) -> Strin
         .unwrap_or_default()
 }
 
+/// LOCAL FORK: what the row of a restored terminal is drawn from before its terminal is
+/// built: where the session was, and the branch, shell title and last command saved with
+/// it. They give the row the text it will have once the terminal is built and its shell
+/// has started, so nothing in the row changes then.
+struct RestoredTerminalRow {
+    working_directory: String,
+    git_branch: Option<String>,
+    primary_line: TerminalPrimaryLineData,
+}
+
+impl RestoredTerminalRow {
+    fn new(working_directory: Option<&str>, row: Option<&TabRowSnapshot>) -> Self {
+        let working_directory = restored_terminal_working_directory(working_directory);
+        let primary_line = terminal_primary_line_data(
+            false,
+            None,
+            None,
+            row.and_then(|row| row.shell_title.as_deref())
+                .unwrap_or_default(),
+            &working_directory,
+            TerminalPrimaryLineFont::Monospace,
+            row.and_then(|row| row.last_command.clone()),
+        );
+        Self {
+            working_directory,
+            git_branch: row
+                .and_then(|row| row.git_branch.clone())
+                .filter(|branch| !branch.trim().is_empty()),
+            primary_line,
+        }
+    }
+}
+
 /// LOCAL FORK: the row of a restored terminal that hasn't been built yet, with the three
 /// lines `render_terminal_row_content` gives it once it has. Background tabs are built one
 /// at a time after launch; when this row was a single line, each tab's row grew as its
@@ -4820,7 +4867,7 @@ fn restored_terminal_working_directory(working_directory: Option<&str>) -> Strin
 /// for what isn't known yet (the command, the branch) are empty but keep their height.
 fn render_restored_terminal_row_content(
     props: &PaneProps<'_>,
-    working_directory: &str,
+    restored: &RestoredTerminalRow,
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
@@ -4828,32 +4875,76 @@ fn render_restored_terminal_row_content(
     let main_text_color = theme.main_text_color(theme.background());
     let sub_text_color = theme.sub_text_color(theme.background());
     let primary_info = *TabSettings::as_ref(app).vertical_tabs_primary_info.value();
+    let working_directory = restored.working_directory.as_str();
 
-    let first_line = render_pane_title_slot(
-        props,
-        || {
+    // The same three lines, by the same setting, as `render_terminal_row_content`.
+    let (first_line, second_line, metadata_left) = match primary_info {
+        VerticalTabsPrimaryInfo::Command => (
+            render_pane_title_slot(
+                props,
+                || render_primary_line_text(&restored.primary_line, appearance, main_text_color),
+                12.,
+                main_text_color,
+                ClipConfig::ellipsis(),
+                appearance,
+                app,
+            ),
             render_text_line(
                 working_directory,
-                main_text_color,
+                sub_text_color,
                 ClipConfig::start(),
                 appearance,
-            )
-        },
-        12.,
-        main_text_color,
-        ClipConfig::ellipsis(),
-        appearance,
-        app,
-    );
-    let (second_line, metadata_left) = match primary_info {
-        VerticalTabsPrimaryInfo::Command => {
-            (working_directory, MetadataLeftContent::GitBranch(None))
-        }
-        VerticalTabsPrimaryInfo::WorkingDirectory => (" ", MetadataLeftContent::GitBranch(None)),
-        VerticalTabsPrimaryInfo::Branch => (
-            " ",
-            MetadataLeftContent::WorkingDirectory(working_directory.to_owned()),
+            ),
+            MetadataLeftContent::GitBranch(restored.git_branch.clone()),
         ),
+        VerticalTabsPrimaryInfo::WorkingDirectory => (
+            render_pane_title_slot(
+                props,
+                || {
+                    render_text_line(
+                        working_directory,
+                        main_text_color,
+                        ClipConfig::start(),
+                        appearance,
+                    )
+                },
+                12.,
+                main_text_color,
+                ClipConfig::ellipsis(),
+                appearance,
+                app,
+            ),
+            render_primary_line_text(&restored.primary_line, appearance, sub_text_color),
+            MetadataLeftContent::GitBranch(restored.git_branch.clone()),
+        ),
+        VerticalTabsPrimaryInfo::Branch => {
+            let (branch_text, show_branch_icon) =
+                branch_label_display(restored.git_branch.as_deref(), working_directory);
+            (
+                render_pane_title_slot(
+                    props,
+                    || {
+                        if show_branch_icon {
+                            render_git_branch_text(&branch_text, main_text_color, 12., appearance)
+                        } else {
+                            render_text_line(
+                                &branch_text,
+                                main_text_color,
+                                ClipConfig::start(),
+                                appearance,
+                            )
+                        }
+                    },
+                    12.,
+                    main_text_color,
+                    ClipConfig::ellipsis(),
+                    appearance,
+                    app,
+                ),
+                render_primary_line_text(&restored.primary_line, appearance, sub_text_color),
+                MetadataLeftContent::WorkingDirectory(working_directory.to_owned()),
+            )
+        }
     };
     let metadata_line = ConstrainedBox::new(
         Flex::row()
@@ -4869,16 +4960,7 @@ fn render_restored_terminal_row_content(
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Start)
         .with_child(first_line)
-        .with_child(
-            Container::new(render_text_line(
-                second_line,
-                sub_text_color,
-                ClipConfig::start(),
-                appearance,
-            ))
-            .with_margin_top(2.)
-            .finish(),
-        )
+        .with_child(Container::new(second_line).with_margin_top(2.).finish())
         .with_child(Container::new(metadata_line).with_margin_top(2.).finish())
         .finish()
 }
@@ -4894,7 +4976,7 @@ fn render_terminal_row_content(
     let sub_text_color = theme.sub_text_color(theme.background());
     let primary_info = *TabSettings::as_ref(app).vertical_tabs_primary_info.value();
 
-    let title_text = terminal_view.terminal_title_from_shell();
+    let title_text = terminal_view.tab_row_shell_title();
     let working_directory = resolved_terminal_working_directory(terminal_view, app)
         .unwrap_or_else(|| title_text.clone());
 
@@ -5045,6 +5127,29 @@ fn compact_branch_subtitle_display(
                 .filter(|wd| !wd.trim().is_empty())
                 .map(|wd| (wd.to_string(), false))
         })
+}
+
+/// The compact row's subtitle when it is set to the branch: the branch with its icon, or
+/// the working directory where there is no branch.
+fn render_compact_branch_subtitle(
+    git_branch: Option<&str>,
+    working_directory: Option<&str>,
+    appearance: &Appearance,
+) -> Option<Box<dyn Element>> {
+    let theme = appearance.theme();
+    let sub_text_color = theme.sub_text_color(theme.background());
+    compact_branch_subtitle_display(git_branch, working_directory).map(
+        |(text, show_branch_icon)| {
+            if show_branch_icon {
+                render_git_branch_text(&text, sub_text_color, 10., appearance)
+            } else {
+                Text::new_inline(text, appearance.ui_font_family(), 10.)
+                    .with_clip(ClipConfig::start())
+                    .with_color(sub_text_color.into())
+                    .finish()
+            }
+        },
+    )
 }
 
 fn render_git_branch_text(
@@ -5695,7 +5800,7 @@ fn render_terminal_primary_line_for_view(
     text_color: WarpThemeFill,
     app: &AppContext,
 ) -> Box<dyn Element> {
-    let title_text = terminal_view.terminal_title_from_shell();
+    let title_text = terminal_view.tab_row_shell_title();
     let working_directory = resolved_terminal_working_directory(terminal_view, app)
         .unwrap_or_else(|| title_text.clone());
     let agent_text = terminal_agent_text(terminal_view, app);
@@ -5754,25 +5859,34 @@ fn render_terminal_primary_line(
             .with_child(Shrinkable::new(1., title_element).finish())
             .finish()
     };
+    let title_element = render_primary_line_text(&primary_line, appearance, text_color);
     match primary_line {
-        TerminalPrimaryLineData::StatusText { text, .. } => {
-            Text::new_inline(text, appearance.ui_font_family(), 12.)
-                .with_clip(ClipConfig::ellipsis())
-                .with_color(text_color.into())
-                .finish()
-        }
-        TerminalPrimaryLineData::Text { text, font } => {
-            let font_family = match font {
-                TerminalPrimaryLineFont::Ui => appearance.ui_font_family(),
-                TerminalPrimaryLineFont::Monospace => appearance.monospace_font_family(),
-            };
-            let title_el = Text::new_inline(text, font_family, 12.)
-                .with_clip(ClipConfig::ellipsis())
-                .with_color(text_color.into())
-                .finish();
-            wrap_with_error_indicator(title_el)
-        }
+        TerminalPrimaryLineData::StatusText { .. } => title_element,
+        TerminalPrimaryLineData::Text { .. } => wrap_with_error_indicator(title_element),
     }
+}
+
+/// The text of a terminal row's primary line, in the font its kind calls for.
+fn render_primary_line_text(
+    primary_line: &TerminalPrimaryLineData,
+    appearance: &Appearance,
+    text_color: WarpThemeFill,
+) -> Box<dyn Element> {
+    let font_family = match primary_line {
+        TerminalPrimaryLineData::StatusText { .. }
+        | TerminalPrimaryLineData::Text {
+            font: TerminalPrimaryLineFont::Ui,
+            ..
+        } => appearance.ui_font_family(),
+        TerminalPrimaryLineData::Text {
+            font: TerminalPrimaryLineFont::Monospace,
+            ..
+        } => appearance.monospace_font_family(),
+    };
+    Text::new_inline(primary_line.text().to_string(), font_family, 12.)
+        .with_clip(ClipConfig::ellipsis())
+        .with_color(text_color.into())
+        .finish()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7345,7 +7459,7 @@ fn render_terminal_detail_section(
         preferred_agent_tab_titles(&agent_text, agent_tab_text_preference(app));
     let kind_label = terminal_kind_badge_label(agent_text.is_oz_agent);
 
-    let title_text = terminal_view.terminal_title_from_shell();
+    let title_text = terminal_view.tab_row_shell_title();
     let primary_line = terminal_primary_line_data(
         terminal_view.is_long_running_and_user_controlled(),
         conversation_display_title,
@@ -7774,7 +7888,7 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
     let (title_element, subtitle_element): (Box<dyn Element>, Option<Box<dyn Element>>) =
         if let TypedPane::Terminal(terminal_pane) = &props.typed {
             let terminal_view = terminal_pane.terminal_view(app).as_ref(app);
-            let terminal_title = terminal_view.terminal_title_from_shell();
+            let terminal_title = terminal_view.tab_row_shell_title();
             let git_branch = terminal_view.current_git_branch(app);
             let working_directory = resolved_terminal_working_directory(terminal_view, app);
             let working_directory_text = working_directory
@@ -7818,20 +7932,11 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
 
             // Subtitle based on "Additional metadata"
             let subtitle: Option<Box<dyn Element>> = match compact_subtitle {
-                VerticalTabsCompactSubtitle::Branch => compact_branch_subtitle_display(
+                VerticalTabsCompactSubtitle::Branch => render_compact_branch_subtitle(
                     git_branch.as_deref(),
                     working_directory.as_deref(),
-                )
-                .map(|(text, show_branch_icon)| {
-                    if show_branch_icon {
-                        render_git_branch_text(&text, sub_text_color, 10., appearance)
-                    } else {
-                        Text::new_inline(text, font_family, 10.)
-                            .with_clip(ClipConfig::start())
-                            .with_color(sub_text_color.into())
-                            .finish()
-                    }
-                }),
+                    appearance,
+                ),
                 VerticalTabsCompactSubtitle::WorkingDirectory => working_directory.map(|wd| {
                     Text::new_inline(wd, font_family, 10.)
                         .with_clip(ClipConfig::start())
@@ -7861,18 +7966,48 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
             };
 
             (title, subtitle)
-        } else if let TypedPane::RestoredTerminal { working_directory } = &props.typed {
-            // A restored terminal that hasn't been built yet: the two lines its row will
-            // have, both from where the session was (see
-            // `render_restored_terminal_row_content`).
-            let working_directory = restored_terminal_working_directory(*working_directory);
+        } else if let TypedPane::RestoredTerminal {
+            working_directory,
+            row,
+        } = &props.typed
+        {
+            // A restored terminal that hasn't been built yet: the same two lines, by the
+            // same settings, as a built one, from what its session saved.
+            let restored = RestoredTerminalRow::new(*working_directory, *row);
+            let working_directory = restored.working_directory.as_str();
             let title = render_pane_title_slot(
                 &props,
-                || {
-                    Text::new_inline(working_directory.clone(), font_family, 12.)
-                        .with_clip(ClipConfig::start())
-                        .with_color(main_text_color.into())
-                        .finish()
+                || match primary_info {
+                    VerticalTabsPrimaryInfo::Command => render_primary_line_text(
+                        &restored.primary_line,
+                        appearance,
+                        main_text_color,
+                    ),
+                    VerticalTabsPrimaryInfo::WorkingDirectory => {
+                        Text::new_inline(working_directory.to_owned(), font_family, 12.)
+                            .with_clip(ClipConfig::start())
+                            .with_color(main_text_color.into())
+                            .finish()
+                    }
+                    VerticalTabsPrimaryInfo::Branch => {
+                        match branch_label_display(
+                            restored.git_branch.as_deref(),
+                            working_directory,
+                        ) {
+                            (branch_text, true) => render_git_branch_text(
+                                &branch_text,
+                                main_text_color,
+                                12.,
+                                appearance,
+                            ),
+                            (fallback_text, false) => {
+                                Text::new_inline(fallback_text, font_family, 12.)
+                                    .with_clip(ClipConfig::start())
+                                    .with_color(main_text_color.into())
+                                    .finish()
+                            }
+                        }
+                    }
                 },
                 12.,
                 main_text_color,
@@ -7880,12 +8015,26 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
                 appearance,
                 app,
             );
-            let subtitle = (!working_directory.is_empty()).then(|| {
-                Text::new_inline(working_directory.clone(), font_family, 10.)
-                    .with_clip(ClipConfig::start())
-                    .with_color(sub_text_color.into())
-                    .finish()
-            });
+            let subtitle = match compact_subtitle {
+                VerticalTabsCompactSubtitle::Branch => render_compact_branch_subtitle(
+                    restored.git_branch.as_deref(),
+                    Some(working_directory),
+                    appearance,
+                ),
+                VerticalTabsCompactSubtitle::WorkingDirectory => (!working_directory.is_empty())
+                    .then(|| {
+                        Text::new_inline(working_directory.to_owned(), font_family, 10.)
+                            .with_clip(ClipConfig::start())
+                            .with_color(sub_text_color.into())
+                            .finish()
+                    }),
+                VerticalTabsCompactSubtitle::Command => Some(
+                    Text::new_inline(restored.primary_line.text().to_string(), font_family, 10.)
+                        .with_clip(ClipConfig::ellipsis())
+                        .with_color(sub_text_color.into())
+                        .finish(),
+                ),
+            };
             (title, subtitle)
         } else {
             let title = render_pane_title_slot(

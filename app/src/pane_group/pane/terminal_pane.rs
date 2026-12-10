@@ -231,6 +231,10 @@ impl PaneContent for TerminalPane {
     fn snapshot(&self, app: &AppContext) -> LeafContents {
         let view = self.terminal_view(app).as_ref(app);
         let is_active = view.is_active_session(app);
+        // Read before the snapshot is assembled: it locks the terminal model, and so does
+        // the `is_read_only` field below, whose guard lives until the whole snapshot
+        // expression ends.
+        let tab_row = view.tab_row_snapshot(app);
 
         // LOCAL FORK: ambient agent panes, conversation transcript viewers, the agent
         // input config, the base model override and the active execution profile all
@@ -244,6 +248,7 @@ impl PaneContent for TerminalPane {
             shell_launch_data: view.shell_launch_data_if_local(app),
             llm_model_override: None,
             active_profile_id: None,
+            tab_row,
         })
     }
 

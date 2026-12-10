@@ -55,6 +55,8 @@ pub struct WindowSnapshot {
     pub warp_drive_index_width: Option<f32>,
     pub left_panel_open: bool,
     pub vertical_tabs_panel_open: bool,
+    /// LOCAL FORK: whether the vertical tabs panel's Idle group was folded.
+    pub idle_tabs_collapsed: bool,
     pub left_panel_width: Option<f32>,
     pub right_panel_width: Option<f32>,
     pub agent_management_filters: Option<PersistedAgentManagementFilters>,
@@ -212,6 +214,25 @@ pub struct TerminalPaneSnapshot {
     pub is_read_only: bool,
     pub llm_model_override: Option<String>,
     pub active_profile_id: Option<SyncId>,
+    /// LOCAL FORK: what the pane's row in the tab list showed when the session was saved.
+    pub tab_row: TabRowSnapshot,
+}
+
+/// LOCAL FORK: the text a terminal's row in the vertical tabs panel was showing when the
+/// session was saved. A restored terminal learns these again only once its shell has
+/// started, a tab at a time, so without them every row changed its text some seconds
+/// after launch. The row is drawn from these until the terminal has its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TabRowSnapshot {
+    /// The git branch the session was on.
+    #[serde(default)]
+    pub git_branch: Option<String>,
+    /// The title the shell had set while idle.
+    #[serde(default)]
+    pub shell_title: Option<String>,
+    /// The last command that finished.
+    #[serde(default)]
+    pub last_command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

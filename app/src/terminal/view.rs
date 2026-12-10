@@ -166,6 +166,7 @@ use super::ssh::util::{InteractiveSshCommand, SshWarpifyCommand, parse_interacti
 use super::warpify::WarpificationSource;
 use super::warpify::success_block::{WarpifySuccessBlock, WarpifySuccessBlockEvent};
 use super::warpify::trigger_state::{SshBlockState, WarpifyState};
+use crate::app_state::TabRowSnapshot;
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_state::AuthState;
@@ -2112,6 +2113,18 @@ pub struct TerminalView {
     /// The title of the terminal view to show when there is no selected conversation.
     terminal_title: String,
 
+    /// LOCAL FORK: what this terminal's row in the tab list showed when the session it was
+    /// restored from was saved. The row is drawn from it for whatever the terminal does not
+    /// know yet (its shell is still starting), so a restored row does not change its text
+    /// some seconds after launch. Dropped at the first command the user runs.
+    restored_tab_row: Option<TabRowSnapshot>,
+
+    /// LOCAL FORK: whether the shell has reported its directory since it finished
+    /// starting. Before that, `active_block_metadata` can hold the directory of the last
+    /// restored block, which for a `cd` is the one it left, so the tab list shows where the
+    /// session was started instead.
+    directory_reported_after_bootstrap: bool,
+
     // If there is a selected conversation in the view before bootstrapping (from loading a conversation into a new pane),
     // we want to keep the title as the conversation title, so we should ignore the model event setting the title after bootstrapping finishes
     ignore_next_set_title_event: bool,
@@ -2957,6 +2970,8 @@ impl TerminalView {
             block_completed_callbacks: Default::default(),
             current_repo_path: None,
             terminal_title: Default::default(),
+            restored_tab_row: None,
+            directory_reported_after_bootstrap: false,
             ignore_next_set_title_event: false,
             is_orchestration_split_off: false,
             is_using_conversation_for_pane_header_title: false,
@@ -5426,6 +5441,10 @@ impl TerminalView {
         source: BlockMetadataUpdateSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        if is_done_bootstrapping {
+            self.directory_reported_after_bootstrap = true;
+        }
+
         // In-band commands don't change the CWD, git state, or session
         // metadata. Skip the expensive processing (git repo detection,
         // directory indexing, re-renders) to avoid an infinite loop where
@@ -5880,6 +5899,20 @@ impl TerminalView {
                     return;
                 }
                 self.did_notify_long_running = false;
+
+                // LOCAL FORK: from the first command the user runs, the terminal's row in
+                // the tab list is drawn from the terminal alone.
+                if self.restored_tab_row.is_some()
+                    && self
+                        .model
+                        .lock()
+                        .block_list()
+                        .active_block()
+                        .bootstrap_stage()
+                        .is_done()
+                {
+                    self.restored_tab_row = None;
+                }
 
                 // Snapshot the prompt state as of when the command began executing.
                 // Commands may themselves affect the prompt (if running `git checkout`), for

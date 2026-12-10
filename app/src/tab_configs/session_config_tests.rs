@@ -309,6 +309,7 @@ fn make_terminal_leaf(cwd: Option<&str>, is_focused: bool) -> PaneNodeSnapshot {
             is_read_only: false,
             llm_model_override: None,
             active_profile_id: None,
+            tab_row: Default::default(),
         }),
     })
 }

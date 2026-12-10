@@ -160,12 +160,12 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
         let mut steps = vec![label("restoring").with_action(|app, window_id, _| {
             dispatch_to_workspace(app, window_id, WorkspaceAction::OpenVerticalTabsPanel);
         })];
-        for index in 0..10 {
+        for index in 0..20 {
             let path = shots.join(format!("restore-{index:02}.png"));
             steps.push(
                 TestStep::new("picture: restoring")
                     .with_take_screenshot(path.to_string_lossy().into_owned())
-                    .set_post_step_pause(Duration::from_millis(450)),
+                    .set_post_step_pause(Duration::from_millis(220)),
             );
         }
         steps.push(label("done").set_post_step_pause(Duration::from_millis(600)));
@@ -496,8 +496,9 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
         }
 
         // Not a measurement: leaves a saved session of twelve tabs for `tabrestore`. Most
-        // are named, as a real list is; three are in the directory `WARP_BENCH_DIR` names,
-        // so that their rows have a branch to show.
+        // are named, as a real list is; four are in the directory `WARP_BENCH_DIR` names,
+        // so that their rows have a branch to show, one of them unnamed, so that its title
+        // is its last command; and three are in a collapsed group.
         "tabsave" => {
             const TAB_COUNT: usize = 12;
             const NAMES: [&str; 9] = [
@@ -527,7 +528,7 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                         .set_post_step_pause(Duration::from_millis(200)),
                 );
             }
-            for index in 1..4 {
+            for index in [1, 2, 3, 9] {
                 let command = format!("cd {directory}");
                 steps.push(
                     TestStep::new("go to a tab")
@@ -562,6 +563,34 @@ fn scenario_steps(scenario: &str) -> Vec<TestStep> {
                                 WorkspaceAction::SetActiveTabName(name.to_owned()),
                             );
                         }
+                        // A collapsed group away from the active tab, which a restore
+                        // should bring back collapsed.
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::NewTabGroupFromTab(5),
+                        );
+                        let workspace = workspace_view(app, window_id);
+                        let Some(group_id) =
+                            workspace.read(app, |workspace, _| workspace.tab_group_id(5))
+                        else {
+                            panic!("the sixth tab should be in the group just made from it");
+                        };
+                        for tab_index in 6..8 {
+                            dispatch_to_workspace(
+                                app,
+                                window_id,
+                                WorkspaceAction::MoveTabToGroup {
+                                    tab_index,
+                                    group_id,
+                                },
+                            );
+                        }
+                        dispatch_to_workspace(
+                            app,
+                            window_id,
+                            WorkspaceAction::ToggleTabGroupCollapsed(group_id),
+                        );
                         dispatch_to_workspace(app, window_id, WorkspaceAction::ActivateTab(0));
                         dispatch_to_workspace(
                             app,

@@ -2855,6 +2855,7 @@ impl Workspace {
             } => {
                 let active_tab_index = window_snapshot.active_tab_index;
                 let restored_left_panel_open = window_snapshot.left_panel_open;
+                self.vertical_tabs_panel.idle_tabs_collapsed = window_snapshot.idle_tabs_collapsed;
 
                 // Restore groups first so per-tab `group_id` assignments
                 // below can validate membership against a populated map.
@@ -9129,6 +9130,7 @@ impl Workspace {
             warp_drive_index_width,
             left_panel_open: self.left_panel_open,
             vertical_tabs_panel_open: self.vertical_tabs_panel_open,
+            idle_tabs_collapsed: self.vertical_tabs_panel.idle_tabs_collapsed,
             left_panel_width,
             right_panel_width,
             agent_management_filters,
@@ -9977,6 +9979,12 @@ impl Workspace {
         // follow the `NewTabPlacement` setting.
         let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
             (0, None)
+        } else if self.restoring_tabs {
+            // LOCAL FORK: a tab from the saved session goes at the end, in the order it
+            // was saved, and its group is the one saved for it. Placing it as a new tab
+            // made it join the group of the tab restored before it, which expands that
+            // group: every group with a tab after one of its members came back open.
+            (self.tab_count(), None)
         } else {
             self.new_tab_index_and_group(ctx)
         };
@@ -18102,6 +18110,8 @@ impl TypedActionView for Workspace {
             ToggleIdleTabsCollapsed => {
                 self.vertical_tabs_panel.idle_tabs_collapsed =
                     !self.vertical_tabs_panel.idle_tabs_collapsed;
+                // Saved with the session, like a tab group's fold.
+                ctx.dispatch_global_action("workspace:save_app", ());
                 ctx.notify();
             }
             // LOCAL FORK: the agent management view was removed with the agent.

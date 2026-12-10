@@ -42,8 +42,8 @@ use warpui::{
 use crate::app_state::CodePaneSnapShot;
 use crate::app_state::{
     self, BranchSnapshot, EnvVarCollectionPaneSnapshot, LeafContents, LeafSnapshot,
-    NotebookPaneSnapshot, PaneNodeSnapshot, PaneUuid, SettingsPaneSnapshot, TerminalPaneSnapshot,
-    WorkflowPaneSnapshot,
+    NotebookPaneSnapshot, PaneNodeSnapshot, PaneUuid, SettingsPaneSnapshot, TabRowSnapshot,
+    TerminalPaneSnapshot, WorkflowPaneSnapshot,
 };
 use crate::appearance::Appearance;
 
@@ -1653,6 +1653,7 @@ impl PaneGroup {
             .cwd
             .map(PathBuf::from)
             .filter(|path| path.is_dir());
+        let tab_row = terminal_snapshot.tab_row;
 
         // LOCAL FORK: restored terminal panes used to re-hydrate their agent
         // conversations here as well. Conversation restoration went with the
@@ -1669,6 +1670,12 @@ impl PaneGroup {
             chosen_shell,
             ctx,
         );
+
+        // LOCAL FORK: the tab list draws this terminal's row from what the saved session
+        // showed until the terminal knows its own branch and title.
+        terminal_view.update(ctx, |terminal_view, _| {
+            terminal_view.set_restored_tab_row(tab_row);
+        });
 
         // LOCAL FORK: a snapshot's base agent model override and active execution
         // profile have nowhere to be restored to now that LLM preferences and the
@@ -1698,6 +1705,18 @@ impl PaneGroup {
             .snapshot()
             .cwd
             .as_deref()
+    }
+
+    /// LOCAL FORK: what the row of a restored terminal pane that has not been built yet
+    /// showed when its session was saved: its branch, its shell's title and its last
+    /// command.
+    pub fn deferred_pane_tab_row(&self, pane_id: PaneId) -> Option<&TabRowSnapshot> {
+        Some(
+            &self
+                .downcast_pane_by_id::<DeferredTerminalPane>(pane_id)?
+                .snapshot()
+                .tab_row,
+        )
     }
 
     /// Builds the terminals of this group's restored panes that were deferred, swapping each
@@ -1865,6 +1884,7 @@ impl PaneGroup {
                             shell_launch_data: None,
                             llm_model_override: None,
                             active_profile_id: None,
+                            tab_row: Default::default(),
                         })
                     }
                 };

@@ -6,8 +6,8 @@ use warpui::EntityId;
 use warpui::elements::PositionedElementOffsetBounds;
 
 use super::{
-    AgentTabTextPreference, SummaryPaneKind, SummaryPaneKindIcons, TerminalAgentText,
-    TerminalPrimaryLineData, TerminalPrimaryLineFont, VerticalTabsDetailTarget,
+    AgentTabTextPreference, RestoredTerminalRow, SummaryPaneKind, SummaryPaneKindIcons,
+    TerminalAgentText, TerminalPrimaryLineData, TerminalPrimaryLineFont, VerticalTabsDetailTarget,
     VerticalTabsDetailTargetKind, VerticalTabsSummaryBranchEntry, VerticalTabsSummaryData,
     VerticalTabsSummaryPrimaryLabel, branch_label_display, coalesce_summary_branch_entries,
     code_detail_kind_label, compact_branch_subtitle_display, detail_sidecar_width_and_bounds,
@@ -20,6 +20,7 @@ use super::{
     terminal_search_text_fragments, terminal_title_fallback_font, uses_outer_group_container,
     visible_pane_ids_for_detail_target, vtab_diff_stats_text,
 };
+use crate::app_state::TabRowSnapshot;
 use crate::context_chips::display_chip::GitLineChanges;
 use crate::pane_group::pane::IPaneType;
 use crate::pane_group::{PaneId, TerminalPaneId};
@@ -1055,4 +1056,44 @@ fn summary_search_fragments_include_hidden_overflow_values() {
     assert!(search_fragments_contain_query(&fragments, "#789"));
     assert!(search_fragments_contain_query(&fragments, "+2"));
     assert!(search_fragments_contain_query(&fragments, "-3"));
+}
+
+/// LOCAL FORK: a restored terminal's row, before its terminal is built, has the text a
+/// built terminal would give it from the same facts.
+#[test]
+fn restored_terminal_row_is_drawn_from_what_the_session_saved() {
+    let saved = TabRowSnapshot {
+        git_branch: Some("feature/tabs".to_string()),
+        shell_title: Some("/tmp/project".to_string()),
+        last_command: Some("cargo test".to_string()),
+    };
+    // A shell title that only repeats the working directory gives way to the last command.
+    let row = RestoredTerminalRow::new(Some("/tmp/project"), Some(&saved));
+    assert_eq!(row.working_directory, "/tmp/project");
+    assert_eq!(row.git_branch.as_deref(), Some("feature/tabs"));
+    assert_eq!(row.primary_line.text(), "cargo test");
+
+    // A title the shell set itself is the row's title.
+    let titled = TabRowSnapshot {
+        shell_title: Some("deploy box".to_string()),
+        ..saved.clone()
+    };
+    let row = RestoredTerminalRow::new(Some("/tmp/project"), Some(&titled));
+    assert_eq!(row.primary_line.text(), "deploy box");
+
+    // Nothing saved (a session from an older build): no branch, and the title of a
+    // session that has run nothing.
+    let row = RestoredTerminalRow::new(Some("/tmp/project"), None);
+    assert_eq!(row.git_branch, None);
+    assert_eq!(row.primary_line.text(), "New session");
+
+    // A blank branch is no branch.
+    let blank = TabRowSnapshot {
+        git_branch: Some("  ".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        RestoredTerminalRow::new(None, Some(&blank)).git_branch,
+        None
+    );
 }

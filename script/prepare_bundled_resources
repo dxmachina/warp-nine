@@ -11,9 +11,9 @@
 # Arguments:
 #   destination_directory:  The directory where resources should be installed.
 #                           Resources will be copied to subdirectories within
-#                           this path (e.g., $DEST_DIR/skills).
+#                           this path (e.g., $DEST_DIR/bundled).
 #   channel:                (Optional) Release channel (local, dev, preview,
-#                           stable). Used to include channel-gated skills.
+#                           stable). Passed to the settings schema generator.
 #   cargo_profile:          (Optional) Cargo build profile to use when
 #                           generating the settings schema. Reusing the same
 #                           profile as the main build avoids recompiling deps.
@@ -61,12 +61,15 @@ fi
 mkdir -p "$DEST_DIR"
 
 # Copy bundled resources
+#
+# LOCAL FORK: there are none at the moment. `resources/bundled` held only the agent
+# skills (`skills`, `mcp_skills`), 2MB of every bundle that nothing in the app read, and
+# went with them, as did the channel-gated skills step that followed. A copy left in the
+# destination by an earlier build is still cleared, so it is not shipped again.
+rm -rf "$DEST_DIR/bundled"
 if [ -d "$RESOURCES_SRC/bundled" ]; then
   echo "Copying bundled resources to $DEST_DIR/bundled"
-  rm -rf "$DEST_DIR/bundled"
   cp -R "$RESOURCES_SRC/bundled" "$DEST_DIR/bundled"
-else
-  echo "Warning: No bundled directory found at $RESOURCES_SRC/bundled" >&2
 fi
 
 if [ -n "$GIT_RELEASE_TAG" ]; then
@@ -76,18 +79,6 @@ if [ -n "$GIT_RELEASE_TAG" ]; then
   echo "Writing bundled Warp version metadata to $VERSION_METADATA_PATH"
   mkdir -p "$VERSION_METADATA_DIR"
   printf '{\n  "warp_version": "%s"\n}\n' "$GIT_RELEASE_TAG" > "$VERSION_METADATA_PATH"
-fi
-
-# Copy channel-gated skills matching the current release channel.
-GATED_SRC="$REPO_ROOT/resources/channel-gated-skills"
-DEST_SKILLS="$DEST_DIR/bundled/skills"
-
-if [ -n "$CHANNEL" ] && [ -d "$GATED_SRC" ]; then
-  echo "Copying channel-gated skills for channel '$CHANNEL'..."
-  "$SCRIPT_DIR/copy_conditional_skills" \
-    "$CHANNEL" \
-    "$GATED_SRC" \
-    "$DEST_SKILLS"
 fi
 
 # Generate third-party license attribution.
@@ -101,7 +92,6 @@ ADDITIONAL_LICENSES=(
     "Hack Font|MIT|app/assets/bundled/fonts/hack/LICENSE.md"
     "Roboto Font|SIL Open Font License|app/assets/bundled/fonts/roboto/LICENSE.txt"
     "bash-preexec|MIT|app/assets/bundled/bootstrap/bash-preexec-LICENSE.md"
-    "Claude API Skill|Apache-2.0|resources/bundled/skills/claude-api/LICENSE.txt"
     # LOCAL FORK: the `rudder-sdk-rust` entry went with the Rudderstack telemetry
     # pipeline. Its licence file lived beside the vendored code at
     # `app/src/server/telemetry/LICENSE-RUDDER-SDK-RUST.txt` and was deleted with it,

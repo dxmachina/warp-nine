@@ -577,10 +577,11 @@ pub(super) fn sent_referral_reward() -> WarpTheme {
         None,
         Some(Details::Darker),
         dark_mode_colors(),
-        Some(Image {
-            source: bundled_or_fetched_asset!("jpg/sent_referral_reward_bg.jpg"),
-            opacity: 100,
-        }),
+        // LOCAL FORK: no background picture. This theme is only offered while Warp's
+        // server reports a referral, which never happens here, so its picture was 0.7MB
+        // in every bundle that nobody could see. The theme is kept so that a settings
+        // file naming it still loads.
+        None,
         Some("Warp Referral".to_string()),
     )
 }
@@ -622,10 +623,11 @@ pub(super) fn received_referral_reward() -> WarpTheme {
         None,
         Some(Details::Lighter),
         light_mode_colors(),
-        Some(Image {
-            source: bundled_or_fetched_asset!("jpg/received_referral_reward_bg.jpg"),
-            opacity: 100,
-        }),
+        // LOCAL FORK: no background picture. This theme is only offered while Warp's
+        // server reports a referral, which never happens here, so its picture was 0.5MB
+        // in every bundle that nobody could see. The theme is kept so that a settings
+        // file naming it still loads.
+        None,
         Some("Received Referral Reward".to_string()),
     )
 }

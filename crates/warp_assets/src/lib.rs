@@ -37,6 +37,8 @@ use warpui_core::AssetProvider;
 #[exclude = "async/png/code_launch_*.png"]
 #[exclude = "async/png/codex_integration.png"]
 #[exclude = "async/png/concurrency_limit_header.png"]
+// Nothing refers to this one at all (1.3MB).
+#[exclude = "async/png/build_spiral.png"]
 pub struct Assets;
 
 impl AssetProvider for Assets {

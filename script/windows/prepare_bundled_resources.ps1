@@ -10,7 +10,7 @@
 # Arguments:
 #   destination_directory: The directory where resources should be installed.
 #                          Resources will be copied to subdirectories within
-#                          this path (e.g., $DEST_DIR\skills).
+#                          this path (e.g., $DEST_DIR\bundled).
 
 Param(
     [Parameter(Mandatory = $true)]
@@ -41,16 +41,19 @@ if (-Not (Test-Path $DestinationDir)) {
 }
 
 # Copy bundled resources
+#
+# LOCAL FORK: there are none at the moment. `resources\bundled` held only the agent
+# skills (`skills`, `mcp_skills`), 2MB of every bundle that nothing in the app read, and
+# went with them, as did the channel-gated skills step that followed. A copy left in the
+# destination by an earlier build is still cleared, so it is not shipped again.
 $BundledSource = Join-Path $ResourcesSource 'bundled'
+$BundledDestination = Join-Path $DestinationDir 'bundled'
+if (Test-Path $BundledDestination -PathType Container) {
+    Remove-Item -Path $BundledDestination -Recurse -Force
+}
 if (Test-Path $BundledSource -PathType Container) {
-    $BundledDestination = Join-Path $DestinationDir 'bundled'
     Write-Output "Copying bundled resources to $BundledDestination"
-    if (Test-Path $BundledDestination -PathType Container) {
-        Remove-Item -Path $BundledDestination -Recurse -Force
-    }
     Copy-Item -Path $BundledSource -Destination $BundledDestination -Recurse -Force
-} else {
-    Write-Warning "No bundled directory found at $BundledSource"
 }
 
 if ($env:GIT_RELEASE_TAG) {
@@ -66,55 +69,6 @@ if ($env:GIT_RELEASE_TAG) {
         Set-Content -Path $VersionMetadataPath -Encoding utf8
 }
 
-# Copy channel-gated skills matching the current release channel.
-$GatedSource = Join-Path (Join-Path $RepoRoot 'resources') 'channel-gated-skills'
-$DestSkills = Join-Path (Join-Path $DestinationDir 'bundled') 'skills'
-
-if ($Channel -and (Test-Path $GatedSource -PathType Container)) {
-    Write-Output "Copying channel-gated skills for channel '$Channel'..."
-
-    # Error out if a stable/ gate directory exists.
-    $StableDir = Join-Path $GatedSource 'stable'
-    if (Test-Path $StableDir -PathType Container) {
-        Write-Error "Found a 'stable/' directory in $GatedSource. The stable channel does not use gated skills. Move stable-ready skills to resources/skills/ instead."
-        exit 1
-    }
-
-    # Gate labels ordered from most-inclusive to least-inclusive.
-    $GateOrder = @('dogfood', 'preview')
-
-    # Map the release channel to its gate label.
-    switch ($Channel) {
-        'local' { $Gate = 'dogfood' }
-        'dev' { $Gate = 'dogfood' }
-        'preview' { $Gate = 'preview' }
-        default {
-            Write-Output "  Channel '$Channel' has no gated skills, skipping"
-            $Gate = $null
-        }
-    }
-
-    if ($Gate) {
-        # Build the set of included gates (progressive: this gate and all after it).
-        $GateIndex = [array]::IndexOf($GateOrder, $Gate)
-        $IncludedGates = $GateOrder[$GateIndex..($GateOrder.Length - 1)]
-
-        foreach ($GateDir in Get-ChildItem -Path $GatedSource -Directory | Sort-Object Name) {
-            if ($GateDir.Name -notin $IncludedGates) {
-                $Skills = (Get-ChildItem -Path $GateDir.FullName -Directory | Sort-Object Name | ForEach-Object { $_.Name }) -join ', '
-                Write-Output "  Skipping gate '$($GateDir.Name)' (channel '$Channel') - would include: $Skills"
-                continue
-            }
-
-            foreach ($SkillDir in Get-ChildItem -Path $GateDir.FullName -Directory | Sort-Object Name) {
-                $Dest = Join-Path $DestSkills $SkillDir.Name
-                Write-Output "  Copying gated skill: $($SkillDir.Name) (gate: $($GateDir.Name))"
-                Copy-Item -Path $SkillDir.FullName -Destination $Dest -Recurse -Force
-            }
-        }
-    }
-}
-
 # Generate third-party license attribution.
 #
 # Additional (non-Cargo) third-party license files to include in the output.
@@ -126,7 +80,6 @@ $AdditionalLicenses = @(
     @{ Name = 'Hack Font'; License = 'MIT'; Path = 'app\assets\bundled\fonts\hack\LICENSE.md' },
     @{ Name = 'Roboto Font'; License = 'SIL Open Font License'; Path = 'app\assets\bundled\fonts\roboto\LICENSE.txt' },
     @{ Name = 'bash-preexec'; License = 'MIT'; Path = 'app\assets\bundled\bootstrap\bash-preexec-LICENSE.md' },
-    @{ Name = 'Claude API Skill'; License = 'Apache-2.0'; Path = 'resources\bundled\skills\claude-api\LICENSE.txt' },
     # LOCAL FORK: the `rudder-sdk-rust` entry went with the Rudderstack telemetry
     # pipeline, matching `script/prepare_bundled_resources`. Its licence file was
     # deleted along with the vendored code it covered.

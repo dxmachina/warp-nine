@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>The Warp terminal, and nothing else.</b><br>
-  No sign-in, no agent, no cloud, no telemetry. A tenth of the size.
+  No sign-in, no agent, no cloud, no telemetry. Under a tenth of the size.
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><h3>79 MB</h3>installed, down from 857 MB</td>
+    <td align="center" width="25%"><h3>57 MB</h3>installed, down from 857 MB</td>
     <td align="center" width="25%"><h3>0.8 ms</h3>from keystroke to echo</td>
     <td align="center" width="25%"><h3>0.36 s</h3>from launch to prompt</td>
     <td align="center" width="25%"><h3>0</h3>accounts to create</td>
@@ -40,8 +40,8 @@ Not affiliated with or endorsed by Warp Dev, Inc.
 
 | | For | Size | Minimum OS |
 |---|---|---|---|
-| **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 32 MB | macOS 11.0 |
-| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel Mac | 35 MB | macOS 10.14 |
+| **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 30 MB | macOS 11.0 |
+| **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel Mac | 33 MB | macOS 10.14 |
 | **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNineSetup.exe)** | Windows x64 | 33 MB | Windows 10 |
 
 The disk images are Developer ID signed and notarized. The Windows installer is not
@@ -89,8 +89,9 @@ projects open at once.
     <td valign="top">
       <b>Folded groups and Idle</b><br>
       A folded group shows its members' colours as small squares. Tabs unused for
-      8 hours fold into the Idle group at the bottom; the 8 most recent, pinned
-      and grouped tabs stay out. Both numbers are adjustable.
+      8 hours fold into the Idle group at the bottom, and a group goes in whole once
+      all its tabs have; the 8 most recent and pinned tabs stay out. Both numbers
+      are adjustable.
     </td>
   </tr>
 </table>
@@ -100,6 +101,7 @@ Also new:
 - **Its own app icon**: a block cursor trailing three streaks, amber on dark brown.
   Source: `app/channels/oss/icon/AppIcon.icon`.
 - **Open folder in Finder / Explorer** from a tab's context menu or `alt-cmd-R`.
+- **Next and previous tab follow the list as drawn**, passing over folded groups.
 
 Badges and the Idle group can be turned off in the panel's settings or the Command
 Palette. The projects in the pictures are made up; `script/bench run showcase`
@@ -122,15 +124,14 @@ takes the picture with your own theme and settings.
 
 | | Stock Warp | WarpNine |
 |---|---|---|
-| App bundle | 857 MB | 78 MB arm64 / 84 MB Intel |
+| App bundle | 857 MB | 57 MB arm64 / 63 MB Intel |
 | `__text` (code) | 126 MB | 33 MB |
-| `__const` (data) | 167 MB | 41 MB |
+| `__const` (data) | 167 MB | 17 MB |
 | Unwinding tables | 25 MB | 0.2 MB |
 | `__LINKEDIT` (symbols) | ~75 MB | 0.4 MB |
 
-Measured at `4e8698693`; the app icon has since added about 1.8 MB and the SSH
-removal taken off about 1 MB. The agent was not the main cost (about 22 MB of a
-395 MB arm64 slice).
+Measured at `421a97c3c`, in the megabytes Finder counts. The agent was not the
+main cost (about 22 MB of a 395 MB arm64 slice).
 
 <details>
 <summary>What the main costs were</summary>
@@ -140,6 +141,7 @@ removal taken off about 1 MB. The agent was not the main cost (about 22 MB of a
 | One architecture per image instead of a fat binary | 426 MB |
 | `debug = 0`, `strip = "symbols"` | ~90 MB |
 | 34 unused tree-sitter grammars dropped | 51 MB |
+| Completion specs stored compressed | 22 MB |
 | Onboarding imagery no longer embedded uncompressed | 47 MB |
 | `opt-level = "s"` | 26 MB |
 | `panic = "abort"` | 25 MB |

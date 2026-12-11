@@ -154,6 +154,9 @@ struct Showcase {
     active: usize,
     /// The picture's file name, in the directory `WARP_BENCH_SHOTS` names.
     picture: String,
+    /// Whether the Idle group is open. It starts folded.
+    #[serde(default)]
+    idle_expanded: bool,
 }
 
 #[derive(Deserialize)]
@@ -297,6 +300,9 @@ fn showcase_steps() -> Vec<TestStep> {
                     );
                 }
                 dispatch_to_workspace(app, window_id, WorkspaceAction::OpenVerticalTabsPanel);
+                if arrangement.idle_expanded {
+                    dispatch_to_workspace(app, window_id, WorkspaceAction::ToggleIdleTabsCollapsed);
+                }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs() as i64);

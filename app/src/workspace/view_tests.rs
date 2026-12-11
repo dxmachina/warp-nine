@@ -3389,6 +3389,102 @@ fn test_unused_tabs_are_idle_until_used_again() {
     })
 }
 
+/// LOCAL FORK: builds tabs 0 to 3 with tabs 1 and 2 in a group, and returns the group.
+fn four_tabs_with_middle_two_grouped(
+    workspace: &mut Workspace,
+    ctx: &mut ViewContext<Workspace>,
+) -> crate::workspace::tab_group::TabGroupId {
+    for _ in 0..3 {
+        workspace.add_terminal_tab(false, ctx);
+    }
+    assert_eq!(workspace.tab_count(), 4);
+    workspace.handle_action(&WorkspaceAction::NewTabGroupFromTab(1), ctx);
+    let group_id = workspace.tabs[1].group_id.expect("tab 1 should be grouped");
+    workspace.handle_action(
+        &WorkspaceAction::MoveTabToGroup {
+            tab_index: 2,
+            group_id,
+        },
+        ctx,
+    );
+    assert_eq!(workspace.tabs[2].group_id, Some(group_id));
+    assert!(workspace.tabs[0].group_id.is_none());
+    assert!(workspace.tabs[3].group_id.is_none());
+    group_id
+}
+
+#[test]
+fn test_a_group_goes_idle_as_a_whole() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            four_tabs_with_middle_two_grouped(workspace, ctx);
+            workspace.handle_action(&WorkspaceAction::ActivateTab(0), ctx);
+            workspace.handle_action(
+                &WorkspaceAction::SetIdleTabsKeepRecent(
+                    crate::workspace::tab_settings::IdleTabsKeepRecent::None,
+                ),
+                ctx,
+            );
+
+            let two_days_ago = crate::tab::unix_time_now() - 2 * 24 * 60 * 60;
+            for tab in workspace.tabs.iter_mut() {
+                tab.last_used_at = two_days_ago;
+            }
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![1, 2, 3]);
+
+            // One member used recently keeps the whole group out.
+            workspace.tabs[2].last_used_at = crate::tab::unix_time_now();
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![3]);
+            workspace.tabs[2].last_used_at = two_days_ago;
+
+            // Using one member brings the whole group back.
+            workspace.handle_action(&WorkspaceAction::ActivateTab(1), ctx);
+            assert_eq!(workspace.idle_tab_indices(ctx), vec![0, 3]);
+        });
+    })
+}
+
+#[test]
+fn test_next_and_previous_tab_pass_over_folded_groups() {
+    let _grouped_tabs_guard = FeatureFlag::GroupedTabs.override_enabled(true);
+
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+
+        let workspace = mock_workspace(&mut app);
+        workspace.update(&mut app, |workspace, ctx| {
+            let group_id = four_tabs_with_middle_two_grouped(workspace, ctx);
+            workspace.handle_action(&WorkspaceAction::ActivateTab(0), ctx);
+
+            // An open group is walked tab by tab.
+            workspace.handle_action(&WorkspaceAction::ActivateNextTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 1);
+            workspace.handle_action(&WorkspaceAction::ActivateNextTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 2);
+
+            // From inside a group that is then folded, on to the nearest tab outside it.
+            workspace.handle_action(&WorkspaceAction::ToggleTabGroupCollapsed(group_id), ctx);
+            assert!(workspace.tab_groups[&group_id].collapsed);
+            workspace.handle_action(&WorkspaceAction::ActivateNextTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 3);
+
+            // A folded group is passed over both ways, and stays folded.
+            workspace.handle_action(&WorkspaceAction::ActivatePrevTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 0);
+            workspace.handle_action(&WorkspaceAction::ActivateNextTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 3);
+            workspace.handle_action(&WorkspaceAction::ActivateNextTab, ctx);
+            assert_eq!(workspace.active_tab_index(), 0);
+            assert!(workspace.tab_groups[&group_id].collapsed);
+        });
+    })
+}
+
 /// LOCAL FORK: a restored tab used to be placed like a new tab, which made it join the
 /// group of the tab restored before it and so expanded that group: every collapsed group
 /// came back open. The Idle group's fold was not saved at all.

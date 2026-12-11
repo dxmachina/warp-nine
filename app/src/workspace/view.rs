@@ -237,11 +237,11 @@ use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, fla
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
 use crate::tab::{
-    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, IdleTabExemptions, MOVE_TO_GROUP_LABEL,
-    NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT,
-    TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState,
-    TabComponent, TabData, color_picker_menu_items, idle_tab_indices, tab_position_id,
-    unix_time_now, uses_vertical_tabs,
+    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, IdleTabExemptions, IdleTabInfo,
+    MOVE_TO_GROUP_LABEL, NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor,
+    TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE,
+    TAB_PIN_VANISH_THRESHOLD, TabBarState, TabComponent, TabData, TabStep, color_picker_menu_items,
+    idle_tab_indices, tab_position_id, tab_step_target, unix_time_now, uses_vertical_tabs,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -3816,22 +3816,23 @@ impl Workspace {
             return vec![];
         }
         let now = Instant::now();
-        let tabs: Vec<(i64, IdleTabExemptions)> = self
+        let tabs: Vec<IdleTabInfo<TabGroupId>> = self
             .tabs
             .iter()
             .enumerate()
-            .map(|(tab_index, tab)| {
-                let exemptions = IdleTabExemptions {
+            .map(|(tab_index, tab)| IdleTabInfo {
+                last_used_at: tab.last_used_at,
+                exemptions: IdleTabExemptions {
                     is_active: tab_index == self.active_tab_index,
                     is_pinned: FeatureFlag::PinnedTabs.is_enabled() && tab.pinned,
-                    is_in_group: tab.group_id.is_some(),
                     wants_the_user: tab
                         .pane_group
                         .as_ref(ctx)
                         .tab_marker(now, ctx)
                         .wants_the_user(),
-                };
-                (tab.last_used_at, exemptions)
+                },
+                // A group id with no group behind it is treated as no group.
+                group: tab.group_id.filter(|id| self.tab_groups.contains_key(id)),
             })
             .collect();
         idle_tab_indices(
@@ -9286,11 +9287,7 @@ impl Workspace {
 
     pub fn activate_prev_tab(&mut self, ctx: &mut ViewContext<Self>) {
         let index = if self.vertical_tabs_panel.search_query.is_empty() {
-            if self.active_tab_index > 0 {
-                self.active_tab_index - 1
-            } else {
-                self.tabs.len() - 1
-            }
+            self.tab_to_step_to(TabStep::Previous, ctx)
         } else {
             let matching = self.vertical_tabs_panel.matching_tab_indices(
                 &self.tabs,
@@ -9310,11 +9307,7 @@ impl Workspace {
 
     pub fn activate_next_tab(&mut self, ctx: &mut ViewContext<Self>) {
         let index = if self.vertical_tabs_panel.search_query.is_empty() {
-            if self.active_tab_index + 1 < self.tabs.len() {
-                self.active_tab_index + 1
-            } else {
-                0
-            }
+            self.tab_to_step_to(TabStep::Next, ctx)
         } else {
             let matching = self.vertical_tabs_panel.matching_tab_indices(
                 &self.tabs,
@@ -9329,6 +9322,35 @@ impl Workspace {
                 .unwrap_or(self.active_tab_index)
         };
         self.activate_tab(index, ctx);
+    }
+
+    /// LOCAL FORK: the tab that next or previous tab moves to. It walks the tabs in the order
+    /// they are drawn, with the Idle group last, and passes over the tabs in a folded group,
+    /// folded Idle group included: what is folded away is out of the way. From a tab inside
+    /// a folded group (one clicked in the group's menu, say) it moves to the nearest tab
+    /// outside it. With nothing else to move to, it stays where it is.
+    fn tab_to_step_to(&self, step: TabStep, ctx: &AppContext) -> usize {
+        let idle = if uses_vertical_tabs(ctx) {
+            self.idle_tab_indices(ctx)
+        } else {
+            vec![]
+        };
+        let drawn_order: Vec<usize> = (0..self.tabs.len())
+            .filter(|tab_index| !idle.contains(tab_index))
+            .chain(idle.iter().copied())
+            .collect();
+        let idle_folded = self.vertical_tabs_panel.idle_tabs_collapsed;
+        let is_folded_away = |tab_index: usize| {
+            let in_folded_group = self.tabs[tab_index]
+                .group_id
+                .and_then(|group_id| self.tab_groups.get(&group_id))
+                .is_some_and(|group| group.collapsed);
+            in_folded_group || (idle_folded && idle.contains(&tab_index))
+        };
+        tab_step_target(&drawn_order, self.active_tab_index, step, |tab_index| {
+            !is_folded_away(tab_index)
+        })
+        .unwrap_or(self.active_tab_index)
     }
 
     pub fn activate_last_tab(&mut self, ctx: &mut ViewContext<Self>) {

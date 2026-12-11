@@ -2240,6 +2240,7 @@ fn render_groups(
                     members,
                     last_member_after_index,
                     is_any_pane_dragging,
+                    GroupPlacement::InList,
                     app,
                 ));
                 i += run_len;
@@ -3262,9 +3263,19 @@ fn render_grouped_tabs_header(
     hoverable.finish()
 }
 
+/// LOCAL FORK: where a tab group is drawn. A group that has gone idle is drawn inside the
+/// Idle group, where it cannot be dragged: it is listed out of order, so where it was
+/// dropped would not say where it should go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupPlacement {
+    InList,
+    InIdleGroup,
+}
+
 /// Renders a tab group: pane-like header followed by indented member rows. A colored group tints the
 /// container (and header) with the group's color as a backdrop; member rows carry their own colors and
 /// layer on top. An uncolored group only paints its background on hover or when a member is active.
+#[allow(clippy::too_many_arguments)]
 fn render_grouped_tab_container(
     state: &VerticalTabsPanelState,
     workspace: &Workspace,
@@ -3272,6 +3283,7 @@ fn render_grouped_tab_container(
     members: &[(usize, Option<Vec<PaneId>>)],
     last_member_after_index: Option<usize>,
     is_any_pane_dragging: bool,
+    placement: GroupPlacement,
     app: &AppContext,
 ) -> Box<dyn Element> {
     let appearance = Appearance::as_ref(app);
@@ -3498,7 +3510,7 @@ fn render_grouped_tab_container(
     // Skip the group `Draggable` while a pane is being dragged so pane
     // reordering (within the active tab's split layout) doesn't fight with
     // group-block reordering for the same mouse input.
-    let skip_group_draggable = is_any_pane_dragging;
+    let skip_group_draggable = is_any_pane_dragging || placement == GroupPlacement::InIdleGroup;
     let is_this_group_dragging = group.draggable_state.is_dragging();
     let group_draggable_state = group.draggable_state.clone();
     let positioned_container: Box<dyn Element> = if skip_group_draggable {
@@ -3597,26 +3609,59 @@ fn render_idle_tabs_container(
         ));
 
         if !is_collapsed {
-            for (tab_index, filtered_pane_ids) in members {
-                // An idle tab is not a place to drop a pane: it is listed out of order, so
-                // the insertion targets around it would point at the wrong gaps.
-                let drag_state = TabGroupDragState {
-                    is_any_pane_dragging: false,
-                    insert_before_index: *tab_index,
-                    insert_after_index: None,
+            let mut i = 0;
+            while i < members.len() {
+                let (tab_index, ref filtered_pane_ids) = members[i];
+                let group = workspace.tabs[tab_index]
+                    .group_id
+                    .and_then(|group_id| workspace.tab_groups.get(&group_id));
+                // An idle tab is not a place to drop a pane, nor an idle group one to drag:
+                // they are listed out of order, so the insertion targets around them would
+                // point at the wrong gaps.
+                let element = match group {
+                    // A group goes idle whole, so its members are next to each other here.
+                    Some(group) => {
+                        let run_len = members[i..]
+                            .iter()
+                            .take_while(|(index, _)| {
+                                workspace.tabs[*index].group_id == Some(group.id)
+                            })
+                            .count();
+                        let element = render_grouped_tab_container(
+                            state,
+                            workspace,
+                            group,
+                            &members[i..i + run_len],
+                            None,
+                            false,
+                            GroupPlacement::InIdleGroup,
+                            app,
+                        );
+                        i += run_len;
+                        element
+                    }
+                    None => {
+                        let drag_state = TabGroupDragState {
+                            is_any_pane_dragging: false,
+                            insert_before_index: tab_index,
+                            insert_after_index: None,
+                        };
+                        let element = render_tab_group(
+                            state,
+                            workspace,
+                            tab_index,
+                            &workspace.tabs[tab_index],
+                            filtered_pane_ids.as_deref(),
+                            drag_state,
+                            true,
+                            app,
+                        );
+                        i += 1;
+                        element
+                    }
                 };
-                let tab_element = render_tab_group(
-                    state,
-                    workspace,
-                    *tab_index,
-                    &workspace.tabs[*tab_index],
-                    filtered_pane_ids.as_deref(),
-                    drag_state,
-                    true,
-                    app,
-                );
                 content.add_child(
-                    Container::new(tab_element)
+                    Container::new(element)
                         .with_padding(
                             Padding::uniform(0.)
                                 .with_left(TAB_GROUP_MEMBER_INDENT)

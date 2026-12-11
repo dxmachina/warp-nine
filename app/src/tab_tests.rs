@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use super::{IdleTabExemptions, idle_tab_indices, tab_group_menu_entry_flags};
+use super::{
+    IdleTabExemptions, IdleTabInfo, TabStep, idle_tab_indices, tab_group_menu_entry_flags,
+    tab_step_target,
+};
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
 
 /// Build a `tab_groups` map containing exactly the given group ids.
@@ -92,8 +95,26 @@ fn move_to_group_only_shown_when_other_groups_exist() {
 
 const HOUR: i64 = 60 * 60;
 
-fn unexempt(last_used_at: i64) -> (i64, IdleTabExemptions) {
-    (last_used_at, IdleTabExemptions::default())
+/// Tab groups are named by small numbers in these tests.
+type Tab = IdleTabInfo<u32>;
+
+fn unexempt(last_used_at: i64) -> Tab {
+    exempt(last_used_at, IdleTabExemptions::default())
+}
+
+fn exempt(last_used_at: i64, exemptions: IdleTabExemptions) -> Tab {
+    IdleTabInfo {
+        last_used_at,
+        exemptions,
+        group: None,
+    }
+}
+
+fn grouped(group: u32, tab: Tab) -> Tab {
+    IdleTabInfo {
+        group: Some(group),
+        ..tab
+    }
 }
 
 #[test]
@@ -125,16 +146,12 @@ fn exempt_tabs_never_go_idle() {
             ..Default::default()
         },
         IdleTabExemptions {
-            is_in_group: true,
-            ..Default::default()
-        },
-        IdleTabExemptions {
             wants_the_user: true,
             ..Default::default()
         },
     ] {
         assert_eq!(
-            idle_tab_indices(&[(0, exemptions)], now, HOUR, 0),
+            idle_tab_indices(&[exempt(0, exemptions)], now, HOUR, 0),
             Vec::<usize>::new()
         );
     }
@@ -174,9 +191,125 @@ fn exempt_tabs_do_not_use_up_the_recent_places() {
     };
     // The active tab is the most recently used, and does not count towards the one kept.
     let tabs = [
-        (now, active),
+        exempt(now, active),
         unexempt(now - 10 * HOUR),
         unexempt(now - 20 * HOUR),
     ];
     assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 1), vec![2]);
+}
+
+#[test]
+fn a_group_goes_idle_only_when_all_its_tabs_have() {
+    let now = 100 * HOUR;
+    let tabs = [
+        unexempt(now - 20 * HOUR),
+        grouped(1, unexempt(now - 30 * HOUR)),
+        grouped(1, unexempt(now - 40 * HOUR)),
+        unexempt(now - 50 * HOUR),
+    ];
+    assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 0), vec![0, 1, 2, 3]);
+
+    // One member used an hour ago keeps the whole group out.
+    let mut recent_member = tabs;
+    recent_member[2].last_used_at = now - HOUR;
+    assert_eq!(
+        idle_tab_indices(&recent_member, now, 8 * HOUR, 0),
+        vec![0, 3]
+    );
+}
+
+#[test]
+fn one_exempt_tab_keeps_its_group_out() {
+    let now = 100 * HOUR;
+    for exemptions in [
+        IdleTabExemptions {
+            is_active: true,
+            ..Default::default()
+        },
+        IdleTabExemptions {
+            is_pinned: true,
+            ..Default::default()
+        },
+        IdleTabExemptions {
+            wants_the_user: true,
+            ..Default::default()
+        },
+    ] {
+        let tabs = [
+            grouped(1, unexempt(now - 30 * HOUR)),
+            grouped(1, exempt(now - 30 * HOUR, exemptions)),
+            grouped(2, unexempt(now - 30 * HOUR)),
+        ];
+        assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 0), vec![2]);
+    }
+}
+
+#[test]
+fn a_group_takes_one_recent_place_dated_by_its_latest_tab() {
+    let now = 100 * HOUR;
+    let tabs = [
+        unexempt(now - 12 * HOUR),
+        // Used 10 hours ago through its second member, so it is the most recent unit.
+        grouped(1, unexempt(now - 50 * HOUR)),
+        grouped(1, unexempt(now - 10 * HOUR)),
+        grouped(1, unexempt(now - 60 * HOUR)),
+        unexempt(now - 20 * HOUR),
+    ];
+    // Keeping one keeps all three of the group's tabs.
+    assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 1), vec![0, 4]);
+    // Keeping two keeps the group and the tab used 12 hours ago.
+    assert_eq!(idle_tab_indices(&tabs, now, 8 * HOUR, 2), vec![4]);
+}
+
+#[test]
+fn stepping_through_tabs_follows_the_drawn_order_and_wraps() {
+    // Tabs 1 and 3 are idle, so they are drawn last.
+    let drawn_order = [0, 2, 4, 1, 3];
+    let anywhere = |_: usize| true;
+    assert_eq!(
+        tab_step_target(&drawn_order, 2, TabStep::Next, anywhere),
+        Some(4)
+    );
+    assert_eq!(
+        tab_step_target(&drawn_order, 4, TabStep::Next, anywhere),
+        Some(1)
+    );
+    assert_eq!(
+        tab_step_target(&drawn_order, 3, TabStep::Next, anywhere),
+        Some(0)
+    );
+    assert_eq!(
+        tab_step_target(&drawn_order, 0, TabStep::Previous, anywhere),
+        Some(3)
+    );
+}
+
+#[test]
+fn stepping_through_tabs_passes_over_folded_ones() {
+    let drawn_order = [0, 1, 2, 3, 4];
+    // Tabs 1 and 2 are in a folded group.
+    let unfolded = |tab_index: usize| !matches!(tab_index, 1 | 2);
+    assert_eq!(
+        tab_step_target(&drawn_order, 0, TabStep::Next, unfolded),
+        Some(3)
+    );
+    assert_eq!(
+        tab_step_target(&drawn_order, 3, TabStep::Previous, unfolded),
+        Some(0)
+    );
+    // From inside the folded group, to the nearest tab outside it either way.
+    assert_eq!(
+        tab_step_target(&drawn_order, 1, TabStep::Next, unfolded),
+        Some(3)
+    );
+    assert_eq!(
+        tab_step_target(&drawn_order, 2, TabStep::Previous, unfolded),
+        Some(0)
+    );
+    // Nothing else to stop at.
+    assert_eq!(
+        tab_step_target(&drawn_order, 0, TabStep::Next, |tab_index| tab_index == 0),
+        None
+    );
+    assert_eq!(tab_step_target(&[0], 0, TabStep::Next, |_| true), None);
 }

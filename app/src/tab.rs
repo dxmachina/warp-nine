@@ -210,8 +210,6 @@ pub fn unix_time_now() -> i64 {
 pub struct IdleTabExemptions {
     pub is_active: bool,
     pub is_pinned: bool,
-    /// The tab is in a group the user made: it stays where they put it.
-    pub is_in_group: bool,
     /// The tab has output the user has not seen, or asked for attention.
     pub wants_the_user: bool,
 }
@@ -221,42 +219,107 @@ impl IdleTabExemptions {
         let Self {
             is_active,
             is_pinned,
-            is_in_group,
             wants_the_user,
         } = self;
-        is_active || is_pinned || is_in_group || wants_the_user
+        is_active || is_pinned || wants_the_user
     }
 }
 
+/// LOCAL FORK: one tab, as `idle_tab_indices` sees it. `G` names a tab group.
+#[derive(Clone, Copy, Debug)]
+pub struct IdleTabInfo<G> {
+    /// When the tab was last used, in seconds since the Unix epoch.
+    pub last_used_at: i64,
+    pub exemptions: IdleTabExemptions,
+    /// The group the tab is in. A group goes idle as a whole, or not at all.
+    pub group: Option<G>,
+}
+
 /// LOCAL FORK: which tabs belong in the Idle group at `now`, as indices into `tabs`, in
-/// order. Each tab is given as when it was last used (seconds since the Unix epoch, as
-/// `now` is) and what exempts it.
+/// order. `now` is in seconds since the Unix epoch, as the tabs' times are.
 ///
-/// A tab is idle once it has gone unused for `threshold_secs`, unless it is exempt or is
-/// one of the `keep_recent` most recently used of the tabs that could be idle. The second
-/// rule is what keeps a working set in the list after a night away, when every tab is
-/// past the threshold.
-pub fn idle_tab_indices(
-    tabs: &[(i64, IdleTabExemptions)],
+/// Tabs are judged in units: a tab on its own, or a group with all its members. A group
+/// was last used when its most recently used member was, and is exempt if any member is,
+/// so it moves into the Idle group whole and using any member brings all of it back.
+///
+/// A unit is idle once it has gone unused for `threshold_secs`, unless it is exempt or is
+/// one of the `keep_recent` most recently used of the units that could be idle. The
+/// second rule is what keeps a working set in the list after a night away, when every
+/// tab is past the threshold.
+pub fn idle_tab_indices<G: Copy + Eq>(
+    tabs: &[IdleTabInfo<G>],
     now: i64,
     threshold_secs: i64,
     keep_recent: usize,
 ) -> Vec<usize> {
-    let mut candidates: Vec<usize> = tabs
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, exemptions))| !exemptions.any())
-        .map(|(index, _)| index)
-        .collect();
+    struct Unit<G> {
+        group: Option<G>,
+        members: Vec<usize>,
+        last_used_at: i64,
+        is_exempt: bool,
+    }
+    // In order of each unit's first tab. There are tens of tabs, so a linear search for
+    // the group is fine.
+    let mut units: Vec<Unit<G>> = Vec::new();
+    for (index, tab) in tabs.iter().enumerate() {
+        let group_unit = tab
+            .group
+            .and_then(|group| units.iter_mut().find(|unit| unit.group == Some(group)));
+        match group_unit {
+            Some(unit) => {
+                unit.members.push(index);
+                unit.last_used_at = unit.last_used_at.max(tab.last_used_at);
+                unit.is_exempt |= tab.exemptions.any();
+            }
+            None => units.push(Unit {
+                group: tab.group,
+                members: vec![index],
+                last_used_at: tab.last_used_at,
+                is_exempt: tab.exemptions.any(),
+            }),
+        }
+    }
+    units.retain(|unit| !unit.is_exempt);
     // Most recently used first; equal times keep their order in the list.
-    candidates.sort_by_key(|index| std::cmp::Reverse(tabs[*index].0));
-    let mut idle: Vec<usize> = candidates
+    units.sort_by_key(|unit| std::cmp::Reverse(unit.last_used_at));
+    let mut idle: Vec<usize> = units
         .into_iter()
         .skip(keep_recent)
-        .filter(|index| now.saturating_sub(tabs[*index].0) >= threshold_secs)
+        .filter(|unit| now.saturating_sub(unit.last_used_at) >= threshold_secs)
+        .flat_map(|unit| unit.members)
         .collect();
     idle.sort_unstable();
     idle
+}
+
+/// LOCAL FORK: a direction for next or previous tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabStep {
+    Next,
+    Previous,
+}
+
+/// LOCAL FORK: the tab one step on from `from` in `drawn_order` (tab indices in the order
+/// they are drawn), wrapping round at either end and passing over tabs `can_stop_at`
+/// turns down. `from` itself may be one of those. None when there is no other tab to stop
+/// at, or `from` is not in `drawn_order`.
+pub fn tab_step_target(
+    drawn_order: &[usize],
+    from: usize,
+    step: TabStep,
+    can_stop_at: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let position = drawn_order
+        .iter()
+        .position(|tab_index| *tab_index == from)?;
+    let len = drawn_order.len();
+    (1..len)
+        .map(|distance| match step {
+            TabStep::Next => (position + distance) % len,
+            TabStep::Previous => (position + len - distance) % len,
+        })
+        .map(|position| drawn_order[position])
+        .find(|tab_index| can_stop_at(*tab_index))
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";

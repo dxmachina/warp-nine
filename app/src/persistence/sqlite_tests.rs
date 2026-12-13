@@ -128,7 +128,7 @@ fn sqlite_read_restores_previous_session_blocks_for_a_pane() {
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
     let block = SerializedBlock::new_for_test("echo hi".into(), "hi".into());
-    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let writer = start_writer(conn, database_path.clone(), None).expect("writer should start");
     writer
         .sender
         .send(ModelEvent::SaveBlock(BlockCompleted {
@@ -179,7 +179,7 @@ fn tui_database_in_tui_subdirectory_round_trips_data() {
     let metadata = test_codebase_metadata("/tmp/tui-repo");
     save_codebase_index_metadata(&mut conn, metadata.clone())
         .expect("codebase index metadata should save");
-    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let writer = start_writer(conn, database_path.clone(), None).expect("writer should start");
     writer
         .sender
         .send(ModelEvent::InsertCommand {
@@ -223,7 +223,7 @@ fn sqlite_writer_reuses_codebase_index_metadata_events() {
     let database_path = tempdir.path().join("warp.sqlite");
     let conn = setup_database(&database_path).expect("database should initialize");
 
-    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
+    let writer = start_writer(conn, database_path.clone(), None).expect("writer should start");
     let metadata = test_codebase_metadata("/tmp/writer-repo");
     writer
         .sender
@@ -242,7 +242,7 @@ fn sqlite_writer_reuses_codebase_index_metadata_events() {
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].path, metadata.path);
 
-    let writer = start_writer(conn, database_path.clone()).expect("writer should restart");
+    let writer = start_writer(conn, database_path.clone(), None).expect("writer should restart");
     writer
         .sender
         .send(ModelEvent::DeleteCodebaseIndexMetadata {

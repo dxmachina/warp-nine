@@ -64,7 +64,7 @@ use super::model::{
 };
 use super::{
     BlockCompleted, FinishedCommandMetadata, ModelEvent, PersistedData, PersistedDataScope,
-    PersistenceScope, StartedCommandMetadata, WriterHandles, schema,
+    PersistenceScope, StartedCommandMetadata, WriterHandles, safekeeping, schema,
 };
 use crate::app_state::{
     AIFactPaneSnapshot, AmbientAgentPaneSnapshot, AppState, BranchSnapshot, CodePaneSnapShot,
@@ -127,11 +127,28 @@ pub fn initialize(
         init_logging();
     }
     let database_path = database_file_path_for_scope(&scope);
+    // LOCAL FORK: the app's database gets a backup on every launch (see `safekeeping`).
+    let backups_dir = match scope {
+        PersistenceScope::App => safekeeping::backups_dir(&database_path),
+        PersistenceScope::Tui => None,
+    };
     match init_db(&scope) {
         Ok(mut conn) => {
-            let mut persisted_data = read_persisted_data(&mut conn, ctx, data_scope);
+            // LOCAL FORK: if the saved session can't be read, say so and don't start the
+            // writer. Upstream carries on with nothing restored, and the first save then
+            // writes the empty session over the one that couldn't be read.
+            let Some(mut persisted_data) = read_persisted_data(&mut conn, ctx, data_scope) else {
+                super::set_startup_notice(format!(
+                    "WarpNine couldn't read your saved session, so it opened a fresh one. \
+                     It won't save over the old session, which is still at {}. \
+                     Quit and reopen WarpNine to try again.{}",
+                    warp_core::paths::home_relative_path(&database_path),
+                    backups_sentence(backups_dir.as_deref()),
+                ));
+                return (None, None);
+            };
 
-            let writer_handles = match start_writer(conn, database_path.clone()) {
+            let writer_handles = match start_writer(conn, database_path.clone(), backups_dir) {
                 Ok(writer_handles) => Some(writer_handles),
                 Err(err) => {
                     report_db_error("starting writer", err, &database_path);
@@ -142,9 +159,7 @@ pub fn initialize(
             // Persist what was derived at read time (compacted block output, and
             // conversation summaries for pre-`summary`-column rows) so the derivation
             // only happens once.
-            if let (Some(persisted_data), Some(writer_handles)) =
-                (persisted_data.as_mut(), writer_handles.as_ref())
-            {
+            if let Some(writer_handles) = writer_handles.as_ref() {
                 let compactions = std::mem::take(&mut persisted_data.block_output_compactions);
                 if !compactions.is_empty() {
                     log::info!(
@@ -173,13 +188,32 @@ pub fn initialize(
                 }
             }
 
-            (persisted_data, writer_handles)
+            (Some(persisted_data), writer_handles)
         }
         Err(err) => {
+            // LOCAL FORK: tell the user rather than quietly opening an empty session.
+            super::set_startup_notice(format!(
+                "WarpNine couldn't open your saved session ({err:#}), so it opened a fresh \
+                 one that won't be saved. The old session is untouched at {}.{}",
+                warp_core::paths::home_relative_path(&database_path),
+                backups_sentence(backups_dir.as_deref()),
+            ));
             report_db_error("initialization", err, &database_path);
             (None, None)
         }
     }
+}
+
+/// LOCAL FORK: points the user at the launch backups, for the start-up notices.
+fn backups_sentence(backups_dir: Option<&Path>) -> String {
+    backups_dir
+        .map(|dir| {
+            format!(
+                " Backups from earlier launches are in {}.",
+                warp_core::paths::home_relative_path(dir)
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn read_persisted_data(
@@ -351,65 +385,73 @@ pub(super) fn init_db(scope: &PersistenceScope) -> Result<SqliteConnection> {
         );
     }
 
-    if matches!(scope, PersistenceScope::App) {
-        migrate_old_sqlite_into_secure_container_if_needed(&db_path);
+    match scope {
+        PersistenceScope::App => {
+            #[cfg(target_os = "macos")]
+            bring_across_legacy_session_if_needed(&db_path);
+            open_and_migrate(&db_path, safekeeping::backups_dir(&db_path).as_deref())
+        }
+        PersistenceScope::Tui => setup_database(&db_path),
     }
-
-    setup_database(&db_path)
 }
 
-fn migrate_old_sqlite_into_secure_container_if_needed(db_path: &Path) {
-    let old_db_path = warp_core::paths::state_dir().join(WARP_SQLITE_FILE_NAME);
-    if old_db_path == db_path || !old_db_path.exists() || db_path.exists() {
+/// LOCAL FORK: brings the session across, once, from the folder WarpNine builds before
+/// 2026-12-13 used (see `warp_core::paths::secure_state_dir`).
+#[cfg(target_os = "macos")]
+fn bring_across_legacy_session_if_needed(db_path: &Path) {
+    use safekeeping::BringAcross;
+
+    let Some(legacy_dir) = warp_core::paths::legacy_app_group_state_dir() else {
         return;
-    }
-
-    match std::fs::rename(&old_db_path, db_path) {
-        Ok(_) => {
-            safe_info!(
-                safe: ("Migrated SQLite database into application container"),
-                full: ("Migrated SQLite database from `{}` to `{}`", old_db_path.display(), db_path.display())
-            );
-
-            // Also migrate the associated WAL and SHM files.
-            let old_wal = old_db_path.with_extension("sqlite-wal");
-            let old_shm = old_db_path.with_extension("sqlite-shm");
-            let new_wal = db_path.with_extension("sqlite-wal");
-            let new_shm = db_path.with_extension("sqlite-shm");
-
-            if let Err(err) = std::fs::rename(&old_wal, &new_wal) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    report_error!(
-                        anyhow::Error::new(err)
-                            .context("Failed to migrate SQLite WAL into application container")
-                    );
-                }
-            } else {
-                log::info!("Migrated SQLite WAL into application container");
-            }
-
-            if let Err(err) = std::fs::rename(&old_shm, &new_shm) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    report_error!(
-                        anyhow::Error::new(err)
-                            .context("Failed to migrate SQLite SHM into application container")
-                    );
-                }
-            } else {
-                log::info!("Migrated SQLite shared memory file into application container");
+    };
+    match safekeeping::bring_across_legacy_session(
+        &legacy_dir,
+        db_path,
+        chrono::Local::now().naive_local(),
+    ) {
+        Ok(BringAcross::NothingToDo | BringAcross::AlreadyDone) => {}
+        Ok(BringAcross::BroughtAcross { set_aside }) => {
+            log::info!("Brought the saved session across from the app group container");
+            if let Some(set_aside) = set_aside {
+                safe_info!(
+                    safe: ("Set aside the database that was already in the state folder"),
+                    full: ("Set aside the database that was already in the state folder as {}", set_aside.display())
+                );
             }
         }
-        Err(err) => {
-            report_error!(
-                anyhow::Error::new(err)
-                    .context("Failed to migrate SQLite database into application container")
+        Ok(BringAcross::Unreadable { first_time: true }) => {
+            super::set_startup_notice(
+                "WarpNine can't read the session older versions saved, because macOS keeps \
+                 that folder private. To bring it across, turn on WarpNine in System Settings \
+                 › Privacy & Security › Full Disk Access, then quit and reopen WarpNine. You \
+                 can turn it off again afterwards."
+                    .to_owned(),
             );
+        }
+        Ok(BringAcross::Unreadable { first_time: false }) => {
+            log::info!("The app group container's saved session still can't be read");
+        }
+        Err(err) => {
+            super::set_startup_notice(format!(
+                "WarpNine couldn't bring your session across from the folder older versions \
+                 used ({err:#}). That folder was left as it was, and WarpNine will try again \
+                 next launch."
+            ));
+            report_error!(err.context("Failed to bring the saved session across"));
         }
     }
 }
 
 /// Creates or connects to the database at `database_path` and runs any migrations.
 fn setup_database(database_path: &Path) -> Result<SqliteConnection> {
+    open_and_migrate(database_path, None)
+}
+
+/// Creates or connects to the database at `database_path` and runs any migrations.
+///
+/// LOCAL FORK: with `backups_dir`, the database is backed up there before a migration
+/// changes it, so an upgrade that goes wrong can be undone.
+fn open_and_migrate(database_path: &Path, backups_dir: Option<&Path>) -> Result<SqliteConnection> {
     let db_url = database_path
         .to_str()
         .ok_or_else(|| anyhow!("Failed to convert db path to a string"))?;
@@ -419,6 +461,18 @@ fn setup_database(database_path: &Path) -> Result<SqliteConnection> {
         safe: ("Connecting to SQLite database"),
         full: ("Connecting to SQLite database at {db_url}")
     );
+    if let Some(backups_dir) = backups_dir
+        && conn
+            .has_pending_migration(persistence::MIGRATIONS)
+            .map_err(|e| anyhow!(e))?
+    {
+        match safekeeping::back_up(&mut conn, backups_dir, chrono::Local::now().naive_local()) {
+            Ok(_) => log::info!("Backed up the database before migrating it"),
+            Err(err) => {
+                report_error!(err.context("Failed to back up the database before migrating it"))
+            }
+        }
+    }
     conn.run_pending_migrations(persistence::MIGRATIONS)
         .map_err(|e| anyhow!(e))
         .context("Failed to perform migrations")?;
@@ -481,12 +535,30 @@ fn reconstruct_database(path: &Path) -> Result<SqliteConnection> {
     setup_database(path)
 }
 
-fn start_writer(conn: SqliteConnection, database_path: PathBuf) -> Result<WriterHandles> {
+/// Starts the thread that writes to the database.
+///
+/// LOCAL FORK: with `backups_dir`, the thread first backs the database up there, before
+/// anything this launch writes can reach it.
+fn start_writer(
+    conn: SqliteConnection,
+    database_path: PathBuf,
+    backups_dir: Option<PathBuf>,
+) -> Result<WriterHandles> {
     let (tx, rx) = std::sync::mpsc::sync_channel(CHANNEL_SIZE);
     let mut current_conn = conn;
     let handle = thread::Builder::new()
         .name("SQLite Writer".into())
         .spawn(move || {
+            if let Some(backups_dir) = backups_dir {
+                match safekeeping::back_up(
+                    &mut current_conn,
+                    &backups_dir,
+                    chrono::Local::now().naive_local(),
+                ) {
+                    Ok(_) => log::info!("Backed up the saved session"),
+                    Err(err) => report_error!(err.context("Failed to back up the saved session")),
+                }
+            }
             let mut paused = false;
             loop {
                 let events = match rx.recv() {

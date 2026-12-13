@@ -102,6 +102,11 @@ Also new:
   Source: `app/channels/oss/icon/AppIcon.icon`.
 - **Open folder in Finder / Explorer** from a tab's context menu or `alt-cmd-R`.
 - **Next and previous tab follow the list as drawn**, passing over folded groups.
+- **A session that can't go missing**: everything is kept in WarpNine's own folder
+  (`~/Library/Application Support/dev.warp.WarpNine` on macOS), the session is backed
+  up at every launch (the last five, plus one a day for a week, in `session-backups`),
+  and if a saved session can't be opened, WarpNine says so and leaves it alone rather
+  than starting empty and saving over it.
 
 Badges and the Idle group can be turned off in the panel's settings or the Command
 Palette. The projects in the pictures are made up; `script/bench run showcase`

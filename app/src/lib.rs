@@ -2090,6 +2090,20 @@ fn launch(ctx: &mut warpui::AppContext, app_state: Option<AppState>, launch_mode
                 timer.mark_interval_end("WINDOWS_CREATED");
             });
 
+            // LOCAL FORK: if the saved session couldn't be loaded, say so in the first window
+            // rather than leaving the user to wonder where their tabs went.
+            if let Some(message) = persistence::take_startup_notice()
+                && let Some(window_id) = ctx
+                    .windows()
+                    .active_window()
+                    .or_else(|| ctx.windows().ordered_window_ids().first().copied())
+            {
+                let toast: DismissibleToast<WorkspaceAction> = DismissibleToast::error(message);
+                ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                    stack.add_persistent_toast(toast, window_id, ctx);
+                });
+            }
+
             // TODO(ben): We should skip this for LaunchMode::Test.
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {

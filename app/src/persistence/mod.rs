@@ -4,6 +4,7 @@ cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         pub mod agent;
         mod block_list;
+        mod safekeeping;
         mod sqlite;
         pub mod commands;
     }
@@ -18,8 +19,8 @@ pub mod testing;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::workspace_metadata::WorkspaceMetadata as CodeWorkspaceMetadata;
@@ -144,6 +145,24 @@ pub fn initialize(
             (None, None)
         }
     }
+}
+
+/// LOCAL FORK: something the user should hear about how their saved session was loaded,
+/// such as it being unreadable. Set while persistence starts and shown once the first
+/// window is open, so WarpNine never quietly starts from an empty session.
+static STARTUP_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
+fn set_startup_notice(message: String) {
+    log::warn!("{message}");
+    if let Ok(mut notice) = STARTUP_NOTICE.lock() {
+        *notice = Some(message);
+    }
+}
+
+/// LOCAL FORK: takes the message, if any, left by persistence start-up for the user.
+pub fn take_startup_notice() -> Option<String> {
+    STARTUP_NOTICE.lock().ok()?.take()
 }
 
 // Remove sqlite database as part of Logout v0.

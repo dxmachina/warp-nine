@@ -273,29 +273,37 @@ pub fn state_dir() -> PathBuf {
 ///
 /// Prefer this over [`state_dir`] where possible.
 ///
-/// On macOS, this will use the App Group container directory if available.
+/// LOCAL FORK: upstream returns a folder inside Warp's macOS app group container here.
+/// That container belongs to Warp's signing team, not WarpNine's, so macOS treats it as
+/// another app's data and may refuse access at any launch. When it did, the app quietly
+/// fell back to [`state_dir`] and opened an empty session. WarpNine keeps all of its
+/// state in [`state_dir`] instead; [`legacy_app_group_state_dir`] names the old folder
+/// so its session can be brought across once.
 pub fn secure_state_dir() -> Option<PathBuf> {
-    // Do not use the secure state directory in integration tests, which have a temporary home directory instead.
-    if ChannelState::channel() == Channel::Integration {
-        return None;
-    }
-    // Nor in a benchmark build: the app-group container is shared with the installed app.
-    if cfg!(feature = "bench") {
-        return None;
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(app_group_root) = app_group_container_path() {
-        // The macOS project_path is the bundle ID (i.e. `dev.warp.Warp-Stable`).
-        let project_dirs = project_dirs()?;
-        return Some(
-            app_group_root
-                .join("Library/Application Support")
-                .join(project_dirs.project_path()),
-        );
-    }
-
     None
+}
+
+/// LOCAL FORK: where WarpNine builds before 2026-12-13 kept their state on macOS, inside
+/// Warp's app group container. Read only to bring an old session across.
+///
+/// This is worked out from the home folder rather than asked of macOS, so that merely
+/// computing it never touches the container.
+#[cfg(target_os = "macos")]
+pub fn legacy_app_group_state_dir() -> Option<PathBuf> {
+    if ChannelState::channel() == Channel::Integration || cfg!(feature = "bench") {
+        return None;
+    }
+    let project_dirs = project_dirs()?;
+    // Keep in sync with Entitlements.plist
+    let group_id = format!("{}.dev.warp", crate::macos::APPLE_TEAM_ID);
+    Some(
+        BaseDirs::new()?
+            .home_dir()
+            .join("Library/Group Containers")
+            .join(group_id)
+            .join("Library/Application Support")
+            .join(project_dirs.project_path()),
+    )
 }
 
 /// Returns the path to the directory where non-portable application state
@@ -390,42 +398,6 @@ fn project_dirs_for_app_id(
         base_app_name
     };
     directories::ProjectDirs::from(app_id.qualifier(), app_id.organization(), &app_name)
-}
-
-/// Returns the path to the app's secure group container on macOS.
-///
-/// Returns `None` if the container URL cannot be resolved or converted.
-///
-/// See:
-/// * [Configuring app groups](https://developer.apple.com/documentation/Xcode/configuring-app-groups)
-/// * The [App Groups entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups?language=objc)
-/// * [`containerURLForSecurityApplicationGroupIdentifier`](https://developer.apple.com/documentation/foundation/filemanager/containerurl(forsecurityapplicationgroupidentifier:)?language=objc)
-#[cfg(target_os = "macos")]
-pub fn app_group_container_path() -> Option<PathBuf> {
-    use std::sync::LazyLock;
-    static CONTAINER_PATH: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-        use objc2_foundation::{NSFileManager, NSString};
-
-        let fm = NSFileManager::defaultManager();
-        // Keep in sync with Entitlements.plist
-        let group_id = format!("{}.dev.warp", crate::macos::APPLE_TEAM_ID);
-        let group_id = NSString::from_str(&group_id);
-        // containerURLForSecurityApplicationGroupIdentifier always returns a value on macOS (unlike iOS).
-        // We have to double-check that the path points to a directory we can actually use. In addition to
-        // macOS returning a path that may not exist, processes may list the container directory without
-        // having permissions to read to or write from it.
-        if let Some(url) = fm.containerURLForSecurityApplicationGroupIdentifier(&group_id)
-            && let Some(ns_path) = url.path()
-        {
-            let path = PathBuf::from(ns_path.to_string());
-            if tempfile::tempfile_in(&path).is_ok() {
-                return Some(path);
-            }
-        }
-
-        None
-    });
-    LazyLock::force(&CONTAINER_PATH).clone()
 }
 
 /// Returns the path to resources included in the Warp distribution.

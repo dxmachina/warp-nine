@@ -42,13 +42,11 @@ Not affiliated with or endorsed by Warp Dev, Inc.
 |---|---|---|---|
 | **[WarpNine-arm64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-arm64.dmg)** | Apple Silicon | 30 MB | macOS 11.0 |
 | **[WarpNine-x86_64.dmg](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNine-x86_64.dmg)** | Intel Mac | 33 MB | macOS 10.14 |
-| **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/download/v9.2026.12.11.17.37.421a97c3c/WarpNineSetup.exe)** | Windows x64 | 33 MB | Windows 10 |
+| **[WarpNineSetup.exe](https://github.com/dxmachina/warp-nine/releases/latest/download/WarpNineSetup.exe)** | Windows x64 | 33 MB | Windows 10 |
 
 The disk images are Developer ID signed and notarized. The Windows installer is not
 code-signed, so SmartScreen warns on first run (More info, then Run anyway); it
-installs per-user by default. The Windows build is from the
-[previous release](https://github.com/dxmachina/warp-nine/releases/tag/v9.2026.12.11.17.37.421a97c3c),
-which lacks the launch backups. Checksums are on the
+installs per-user by default. Checksums are on the
 [release page](https://github.com/dxmachina/warp-nine/releases/latest).
 
 ## What's in it
